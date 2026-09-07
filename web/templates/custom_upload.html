@@ -32,6 +32,15 @@
   <div style="color:var(--text-dim); font-size:13px; margin-bottom:10px">
     Updates supported league ratings from CSV data. Blank fields preserve existing values.
   </div>
+  <div style="font-size:12px; margin-bottom:10px; padding:8px; border:1px solid var(--border); border-radius:6px">
+    {% if last_personality_upload and last_personality_upload.date %}
+      <span style="color:var(--text-dim)">Personality data last synced</span>
+      <strong>{{ last_personality_upload.date }}</strong>
+      <span style="color:var(--text-dim)">for {{ last_personality_upload.count }} player{{ 's' if last_personality_upload.count != 1 else '' }}. Saved values persist across refreshes.</span>
+    {% else %}
+      <span style="color:var(--text-dim)">No personality data synced for this league.</span>
+    {% endif %}
+  </div>
   <form method="post" action="/sync-ratings" enctype="multipart/form-data">
     <input type="file" name="ratings_csv_file" accept=".csv" required>
     <button type="submit" class="btn btn-sm" style="margin-left:16px">Sync</button>

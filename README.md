@@ -108,6 +108,42 @@ The wizard walks you through:
 
 Once complete, the dashboard is fully populated.
 
+### Optional: independent Falsone draft comparison
+
+Cache the tested upstream model once after cloning or installing this fork:
+
+```bash
+python3 scripts/cache_falsone_model.py
+```
+
+This downloads public source from a pinned commit of
+[`tfalsone/statsplusplus`](https://github.com/tfalsone/statsplusplus/tree/feba5fefb65b3505f5ff3d019aaa7d1af9aaa281)
+(v1.25.0). No GitHub token is required. The source stays under the ignored
+`data/upstream/falsone/` directory. Upstream calculations run in an isolated
+interpreter against a temporary copy of the league; they never overwrite the
+custom model or live league database.
+
+The draft board includes separately labeled model rankings and comparison
+columns. Comparisons use an isolated, version-pinned upstream implementation
+with independent calibration. Missing or stale comparison results are flagged.
+
+Development labels summarize recorded rating changes and distinguish limited
+history from established observations.
+
+### Optional: offline development-risk calibration
+
+Runtime prediction needs no additional dependency. Refitting the empirical
+development-risk model requires NumPy:
+
+```bash
+pip install -e ".[calibration]"
+python3 scripts/calibrate_prospect_risk.py --help
+```
+
+Calibration outputs and league-specific model files remain local under `data/`;
+they are not included in a Git push. The short-horizon risk estimate is separate
+from descriptive DEV labels and is not a lifetime bust probability.
+
 ### 4. Add more leagues
 
 Go to **Settings → Add League** and repeat the onboarding process. Switch between leagues via the dropdown in the nav bar.

@@ -1779,9 +1779,10 @@ var DRAFT_PICKS_INIT = {{ draft_pool.picks|tojson if draft_pool else '[]' }};
 
 // This season's round order (by team ID), pick 1 → pick 16. Rounds repeat this
 // same order (standard Rule 4 draft) unless PPL's rules say otherwise.
-// 1 KC(2) 2 BAL(15) 3 CWS(3) 4 BKN(14) 5 BOS(8) 6 STL(10) 7 WAS(1) 8 PIT(16)
-// 9 PHI(6) 10 CIN(13) 11 DET(4) 12 MIL(11) 13 LAB(7) 14 CHC(9) 15 NYY(5) 16 NYG(12)
-var DRAFT_PICK_ORDER = [2, 15, 3, 14, 8, 10, 1, 16, 6, 13, 4, 11, 7, 9, 5, 12];
+// 1956: 1 BAL(15) 2 WAS(1) 3 BKN(14) 4 KC(2)* 5 PIT(16) 6 CWS(3)* 7 STL(10) 8 DET(4)
+// 9 MIL(11) 10 BOS(8) 11 CHC(9) 12 NYY(5) 13 CIN(13) 14 LAB(7) 15 NYG(12) 16 PHI(6)
+var DRAFT_PICK_ORDER = [15, 1, 14, 2, 16, 3, 10, 4, 11, 8, 9, 5, 13, 7, 12, 6];
+var DRAFT_TEAM_ABBR = {1:'WAS',2:'KC',3:'CWS',4:'DET',5:'NYY',6:'PHI',7:'LAB',8:'BOS',9:'CHC',10:'STL',11:'MIL',12:'NYG',13:'CIN',14:'BKN',15:'BAL',16:'PIT'};
 
 // Org need-by-position (surplus $ vs league avg), for the "best fit" panel —
 // same data backing the needs-bar buttons above the board.
@@ -3790,7 +3791,7 @@ function renderDraftPickForecast() {
     for (var i = 0; i < untilMine; i++) {
       var tid = DRAFT_PICK_ORDER[(nextSlot + i) % numTeams];
       var tp = teamPace[tid];
-      var teamName = pickTeamNames[tid] || ('Team ' + tid);
+      var teamName = pickTeamNames[tid] || DRAFT_TEAM_ABBR[tid] || ('Team ' + tid);
       var mins = tp && tp.avgMins != null ? tp.avgMins : globalPace;
       if (mins == null) etaKnown = false; else etaTotal += mins;
       var skill = skillMap[tid];

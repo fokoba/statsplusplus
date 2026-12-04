@@ -19,6 +19,7 @@ from statsplusplus.evaluation.constants import (
     load_model_weights,
     PROSPECT_DISCOUNT_RATE,
     NO_TRACK_RECORD_DISCOUNT,
+    FV_SUB40_WAR_LADDER,
 )
 from statsplusplus.utils.positions import (
     POSITIONAL_WAR_ADJUSTMENTS,
@@ -106,8 +107,20 @@ def peak_war(fv, bucket="SP"):
     fv_points = sorted(table.keys())
     if fv >= max(fv_points):
         return table[max(fv_points)]
-    if fv <= min(fv_points):
-        return table[min(fv_points)]
+    if fv < min(fv_points):
+        # Below the calibrated ladder (FV 40), follow FV_SUB40_WAR_LADDER
+        # (35 AAAA / 30 org / 25-20 fringe) — the same ladder fv_from_peak_war
+        # grades with — instead of valuing every sub-40 prospect as FV 40.
+        # Port of upstream v1.25.1; upside is still credited by the mid/ceiling
+        # scenarios in prospect_surplus_with_option.
+        sub = {float(k): float(v) for k, v in FV_SUB40_WAR_LADDER.items() if k < min(fv_points)}
+        sub[float(min(fv_points))] = table[min(fv_points)]
+        pts = sorted(sub)
+        if fv <= pts[0]:
+            return sub[pts[0]]
+        for f0, f1 in zip(pts, pts[1:]):
+            if f0 <= fv <= f1:
+                return sub[f0] + (fv - f0) / (f1 - f0) * (sub[f1] - sub[f0])
     for i in range(len(fv_points) - 1):
         f0, f1 = fv_points[i], fv_points[i+1]
         if f0 <= fv <= f1:

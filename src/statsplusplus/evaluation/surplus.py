@@ -55,19 +55,39 @@ def peak_war_from_fv(
     fv: float,
     bucket: str,
     weights: Optional[ModelWeights] = None,
+    war_floor: Optional[float] = None,
 ) -> float:
     """Map FV grade to expected peak WAR/year.
 
     Uses position-specific tables when calibrated (SP, RP, per-hitter-bucket).
+    Below FV 40 the calibrated ladder is extended with FV_SUB40_WAR_LADDER
+    (35 AAAA, 30 org, 25/20 fringe), the exact inverse of fv_from_peak_war.
 
     Args:
         fv: FV grade (continuous, supports interpolation).
         bucket: Positional bucket.
         weights: Calibrated model weights (for per-position tables).
+        war_floor: Optional WAR at FV 20 (per-league saturation bottom cap);
+            must match the value passed to fv_from_peak_war.
 
     Returns:
         Expected peak WAR per season at this FV.
     """
+    if fv < 40:
+        tbl = dict(FV_SUB40_WAR_LADDER)
+        if war_floor is not None:
+            tbl[20] = war_floor
+        tbl[40] = _peak_war_ladder(40.0, bucket, weights)
+        return _interp_dict(tbl, fv)
+    return _peak_war_ladder(fv, bucket, weights)
+
+
+def _peak_war_ladder(
+    fv: float,
+    bucket: str,
+    weights: Optional[ModelWeights] = None,
+) -> float:
+    """Calibrated (40+) FV→WAR ladder lookup; clamps below its first point."""
     if weights is not None:
         if bucket == "RP":
             return _interp_dict(weights.fv_to_peak_war_rp, fv)
@@ -112,7 +132,7 @@ def fv_from_peak_war(
     # Upper ladder (40+) from the calibrated per-position table.
     pts: list[tuple[float, float]] = []
     for fv in (40, 45, 50, 55, 60, 65, 70, 80):
-        pts.append((float(fv), peak_war_from_fv(float(fv), bucket, weights)))
+        pts.append((float(fv), _peak_war_ladder(float(fv), bucket, weights)))
     # Sub-40 role ladder (industry role scale), with an optional per-league floor.
     for fv, war in FV_SUB40_WAR_LADDER.items():
         w = war

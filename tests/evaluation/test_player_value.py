@@ -121,6 +121,15 @@ class TestUnifiedSurplusPureProspect:
         args.update(overrides)
         return args
 
+    def test_no_fv_established_uses_composite_war_only(self):
+        """fv_continuous <= 0 with partial stat_confidence: no ladder-floor blend."""
+        from statsplusplus.evaluation.surplus import peak_war_from_score
+        args = self._base_args(fv_continuous=0.0, composite=52, ceiling=52,
+                               age=29, level="MLB", career_pa=200)
+        result = compute_player_value(**args)
+        assert 0.0 < result["stat_confidence"] < 1.0
+        assert result["tool_war"] == pytest.approx(peak_war_from_score(52, "SS", None))
+
     def test_zero_stat_confidence(self):
         """Pure prospect has stat_confidence = 0."""
         result = compute_player_value(**self._base_args())

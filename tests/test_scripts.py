@@ -56,6 +56,26 @@ def mock_cfg_scripts():
 # ---------------------------------------------------------------------------
 
 class TestAssignBucket:
+    @pytest.mark.parametrize("role", ["reliever", "closer"])
+    def test_two_pitch_knuckle_curve_is_not_a_starter(self, role):
+        from statsplusplus.utils.positions import assign_bucket
+        p = {"Pos": "P", "_role": role, "Stm": 25,
+             "PotFst": 45, "PotKncrv": 70}
+        assert assign_bucket(p) == "RP"
+
+    def test_true_knuckleball_keeps_starter_exception(self):
+        from statsplusplus.utils.positions import assign_bucket
+        p = {"Pos": "P", "_role": "reliever", "Stm": 25,
+             "PotFst": 45, "PotKnbl": 70}
+        assert assign_bucket(p) == "SP"
+
+    @pytest.mark.parametrize("stamina, expected", [(25, "RP"), (30, "SP")])
+    def test_three_pitch_knuckle_curve_uses_normal_stamina_rule(self, stamina, expected):
+        from statsplusplus.utils.positions import assign_bucket
+        p = {"Pos": "P", "_role": "reliever", "Stm": stamina,
+             "PotFst": 45, "PotChg": 50, "PotKncrv": 70}
+        assert assign_bucket(p) == expected
+
     def test_normal_ss(self):
         from statsplusplus.utils.positions import assign_bucket
         p = {"Pos": "6", "ss": 55, "pot_ss": 60, "Age": 25,

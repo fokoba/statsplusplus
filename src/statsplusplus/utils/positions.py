@@ -295,7 +295,9 @@ def assign_bucket(
         if role_str == "starter" and (p.get("Stm") or 0) >= 20:
             return "SP"
         stm = p.get("Stm") or 0
-        if stm >= 25 and ((p.get("PotKnbl") or 0) >= 45 or (p.get("PotKncrv") or 0) >= 45):
+        # Only a true knuckleball gets the two-pitch/low-stamina exception.
+        # A knuckle curve is a conventional breaking pitch, not a knuckleball.
+        if stm >= 25 and (p.get("PotKnbl") or 0) >= 45:
             return "SP"
         viable = sum(1 for f in PITCH_FIELDS if (p.get("Pot" + f) or 0) >= 45)
         return "RP" if (viable < 3 or stm < 30) else "SP"

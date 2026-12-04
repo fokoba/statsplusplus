@@ -234,7 +234,9 @@ def compute_player_value(
     # Blend the two tool projections by stat_confidence.
     fv_war = peak_war_from_fv(fv_continuous, bucket, weights)
     composite_war = peak_war_from_score(composite, bucket, weights)
-    tool_war = _lerp(fv_war, composite_war, sc)
+    # No FV (fv_continuous <= 0, established player): the ladder floor is not a
+    # projection, so use composite WAR alone rather than blending it in.
+    tool_war = _lerp(fv_war, composite_war, sc) if fv_continuous > 0 else composite_war
 
     # Near-maxed prospect blend: when a player has nearly reached their ceiling
     # (realization > 70%), blend FV-based peak WAR toward composite-based WAR.

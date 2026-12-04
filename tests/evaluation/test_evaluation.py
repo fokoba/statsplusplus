@@ -675,6 +675,7 @@ class TestArbSalaryPerpetual:
 from statsplusplus.evaluation.surplus import (
     prospect_surplus as new_prospect_surplus,
     peak_war_from_fv,
+    fv_from_peak_war,
     scarcity_multiplier,
     age_adjusted_discount,
     market_value as new_market_value,
@@ -749,6 +750,27 @@ class TestPeakWarFromFv:
             war = peak_war_from_fv(float(fv), "SS")
             assert war >= prev
             prev = war
+
+    def test_sub40_extends_ladder(self):
+        """FV < 40 follows FV_SUB40_WAR_LADDER instead of clamping to FV 40."""
+        from statsplusplus.evaluation.constants import FV_SUB40_WAR_LADDER
+        for b in ("SS", "COF", "SP", "RP"):
+            for fv, war in FV_SUB40_WAR_LADDER.items():
+                assert peak_war_from_fv(float(fv), b) == pytest.approx(war)
+            assert peak_war_from_fv(39.0, b) < peak_war_from_fv(40.0, b)
+            assert peak_war_from_fv(20.0, b) < peak_war_from_fv(35.0, b)
+
+    def test_war_floor_override_matches_inverse(self):
+        """war_floor moves the FV-20 point in both directions consistently."""
+        assert peak_war_from_fv(20.0, "SS", war_floor=-3.0) == pytest.approx(-3.0)
+        assert fv_from_peak_war(-3.0, "SS", war_floor=-3.0) == pytest.approx(20.0)
+
+    @pytest.mark.parametrize("bucket", ["SS", "CF", "COF", "1B", "SP", "RP"])
+    def test_round_trip_with_inverse(self, bucket):
+        """fv_from_peak_war(peak_war_from_fv(f)) == f across 20-80, incl. sub-40."""
+        for fv in range(20, 81, 5):
+            war = peak_war_from_fv(float(fv), bucket)
+            assert fv_from_peak_war(war, bucket) == pytest.approx(float(fv), abs=1e-6)
 
     def test_rp_lower_than_hitter(self):
         """RP peak WAR lower than hitter at same FV."""

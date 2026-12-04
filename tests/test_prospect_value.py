@@ -236,3 +236,23 @@ def test_surplus_scales_with_dpw():
     with patch.multiple("prospect_value", dollars_per_war=lambda: 10_000_000, league_minimum=lambda: _LG_MIN):
         s_high = prospect_surplus(55, 21, 'AA', 'SP', ovr=55, pot=70)['total_surplus']
     assert s_high > s_low
+
+
+def test_peak_war_sub40_follows_role_ladder():
+    """Sub-40 FV follows FV_SUB40_WAR_LADDER (upstream v1.25.1) instead of
+    being valued as FV 40 — same ladder fv_from_peak_war grades with."""
+    import prospect_value as pv
+    from statsplusplus.evaluation.constants import FV_SUB40_WAR_LADDER
+    for b in ("SS", "COF", "SP", "RP"):
+        for fv, war in FV_SUB40_WAR_LADDER.items():
+            assert abs(pv.peak_war(float(fv), b) - war) < 1e-9
+        assert pv.peak_war(39.0, b) < pv.peak_war(40.0, b)
+        assert pv.peak_war(37.5, b) > pv.peak_war(35.0, b)
+
+
+def test_sub40_upside_still_credited():
+    """A young high-Pot FV-30 keeps option value from the mid/ceiling scenarios."""
+    from prospect_value import prospect_surplus_with_option
+    with _stub():
+        v = prospect_surplus_with_option(30, 17, 'A', 'SP', ovr=30, pot=60)
+    assert v > 0

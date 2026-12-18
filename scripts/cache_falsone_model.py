@@ -78,7 +78,7 @@ def cache_model(cache_dir: Path = DEFAULT_CACHE, commit: str = PINNED_COMMIT) ->
         raise ValueError('Upstream project version is missing')
     metadata = {
         'sha': commit, 'version': version.group(1), 'repository': REPOSITORY,
-        'calibration': 'PPL calibration files; upstream algorithms and default draft_value; no custom risk model or draft sliders',
+        'calibration': 'Independently rebuilt stock calibration; default upstream web-board ranking',
     }
     # Preserve known commit-date metadata when refreshing the same installation.
     current = cache_dir / 'current.json'

@@ -157,6 +157,43 @@ def trades(slug: str) -> list[dict]:
     return list(reversed(_load(slug).get("_trades", [])))
 
 
+def international_origins(slug: str, player_ids) -> dict:
+    """Original international amateur signing, even after trades or re-signings.
+
+    Read the cached transaction history once for the entire roster. A missing
+    bonus stays unknown; a later cash purchase is never a signing bonus.
+    """
+    events = _load(slug)
+    result = {}
+    for pid in player_ids:
+        signings = [e for e in events.get(int(pid), []) if e.get('kind') == 'intl']
+        if signings:
+            first = min(signings, key=lambda e: e['date'])
+            result[int(pid)] = {'year': first['date'].year, 'bonus': first.get('bonus'),
+                                'team_id': first.get('to')}
+    return result
+
+
+def draft_signing_bonuses(slug: str, drafts: dict) -> dict:
+    """Confirmed GM-era draft bonuses; drafts maps pid to (year, drafting team).
+
+    Match both the draft year and original team so a later signing or cash
+    acquisition cannot be mistaken for the player's amateur signing bonus.
+    """
+    events = _load(slug)
+    result = {}
+    for pid, (year, team) in drafts.items():
+        if not year or year < 1954 or not team:
+            continue
+        signings = [e for e in events.get(int(pid), [])
+                    if e.get('kind') == 'draft_signing' and e.get('to') == team
+                    and e['date'].year == year]
+        if signings:
+            first = min(signings, key=lambda e: e['date'])
+            result[int(pid)] = first.get('bonus')
+    return result
+
+
 def _ord(n: int) -> str:
     return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
 

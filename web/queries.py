@@ -9,6 +9,8 @@ of sqlite3.Row. This is intentional — these functions use positional indexing 
 r[1], etc.) for performance. Do not change without updating all index references.
 """
 
+from position_queries import with_position_eligibility
+
 import os, sys, json, math
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -18,6 +20,7 @@ from statsplusplus.config.ratings import norm as _norm_raw, norm_floor as _norm_
 from web_league_context import (get_db, get_cfg, team_abbr_map, team_names_map, pos_order, year, mlb_team_ids, level_map,
                                  money_divisor as _money_divisor, dev_cell as _dev_cell)
 from statsplusplus.utils.positions import ROLE_MAP
+from statsplusplus.evaluation.personality import KNOWN_TYPES, trait_grade
 
 # Wrap norm functions to use the request-scoped scale
 def _norm(val):
@@ -99,6 +102,19 @@ def _calc_eta(level, ovr, pot):
         base = max(base - 1, 0)
     return year() + base
 
+
+def _prospect_personality_fields(row):
+    """Presentation-only enrichment using the same policy as org/draft views."""
+    from team_queries import _personality_fields
+    intel, work, lead, loyalty, ambition, adapt, ptype = row[27:34]
+    return {
+        **_personality_fields(intel, work, lead, loyalty, ambition, adapt, ptype),
+        "personality_traits": dict(zip(
+            ("work_ethic", "intelligence", "leadership", "loyalty", "ambition", "adaptability"),
+            map(trait_grade, (work, intel, lead, loyalty, ambition, adapt)))),
+    }
+
+@with_position_eligibility
 def get_top_prospects(n=200):
     conn = get_db()
     ed = _get_prospect_eval_date()
@@ -115,7 +131,8 @@ def get_top_prospects(n=200):
                r.composite_score, r.ceiling_score, pf.risk,
                ds.available, ds.css_class, ds.label, ds.confidence, ds.z,
                ds.schedule_status, ds.schedule_label, ds.schedule_note,
-               r.acc
+               r.acc, r.int_, r.wrk_ethic, r.lead, r.loy, r.greed,
+               r.adaptability, r.personality_type
         FROM prospect_fv pf
         JOIN players p ON pf.player_id=p.player_id
         LEFT JOIN latest_ratings r ON pf.player_id=r.player_id
@@ -150,7 +167,7 @@ def get_top_prospects(n=200):
              "bats": r[11] or "", "throws": r[12] or "",
              "composite_score": r[15], "ceiling_score": r[16], "risk": r[17],
              "acc": r[26] or "",
-             "dev": _dev_cell(r, 18)}
+             "dev": _dev_cell(r, 18), **_prospect_personality_fields(r)}
             for i, r in enumerate(rows)]
 
 
@@ -509,6 +526,7 @@ def search_players(query):
             for r in rows]
 
 
+@with_position_eligibility
 def get_all_prospects():
     """All FV≥40 prospects for by-team/by-position views."""
     conn = get_db()
@@ -526,7 +544,8 @@ def get_all_prospects():
                r.composite_score, r.ceiling_score, pf.risk,
                ds.available, ds.css_class, ds.label, ds.confidence, ds.z,
                ds.schedule_status, ds.schedule_label, ds.schedule_note,
-               r.acc
+               r.acc, r.int_, r.wrk_ethic, r.lead, r.loy, r.greed,
+               r.adaptability, r.personality_type
         FROM prospect_fv pf
         JOIN players p ON pf.player_id=p.player_id
         LEFT JOIN latest_ratings r ON pf.player_id=r.player_id
@@ -561,7 +580,7 @@ def get_all_prospects():
              "bats": r[11] or "", "throws": r[12] or "",
              "composite_score": r[15], "ceiling_score": r[16], "risk": r[17],
              "acc": r[26] or "",
-             "dev": _dev_cell(r, 18)}
+             "dev": _dev_cell(r, 18), **_prospect_personality_fields(r)}
             for r in rows]
 
 
@@ -708,6 +727,7 @@ def _build_tools(rd, is_pitcher, out):
         out["def_tools"] = def_tools
 
 
+@with_position_eligibility
 def get_player_card(pid):
     """Side-panel-style card data for any player (MLB or prospect)."""
     conn = get_db()
@@ -1440,6 +1460,7 @@ def get_draft_tree(min_year=None, max_year=None):
             "has_site_baseline": bool(_load_site_draft_json("site_draft_value.json"))}
 
 
+@with_position_eligibility
 def get_draft_pool():
     """Return draft board: either from API picks (if draft is active/complete)
     or top 800 amateurs by Pot (pre-draft scouting approximation).
@@ -1470,7 +1491,7 @@ def get_draft_pool():
 
     # Extend RATINGS_SQL with bats/throws which aren't in the base query
     _DRAFT_SQL = RATINGS_SQL.replace("r.league_id AS LeagueId",
-        "r.league_id AS LeagueId, r.bats AS Bats, r.throws AS Throws")
+        "r.league_id AS LeagueId, r.bats AS Bats, r.throws AS Throws, r.personality_type AS PersonalityType, r.adaptability AS Adaptability")
 
     n = _norm
     _hitter_weights_by_bucket = load_tool_weights(get_cfg().league_dir).get(
@@ -1517,6 +1538,8 @@ def get_draft_pool():
         except Exception:
             pass
     _game_year = None
+    from statsplusplus.evaluation.run_environment import load_rating_context
+    _rating_context = load_rating_context(_league_dir, _tool_weights) if _league_dir is not None else None
     try:
         _game_year = year()
     except Exception:
@@ -1574,13 +1597,18 @@ def get_draft_pool():
     # ADDS a rank to players already in the pool — it never pulls in
     # players who aren't otherwise part of it.
     _osa_rank_by_name = {}
+    _osa_rank_by_pid = {}
     try:
         import json as _json_osa
         _osa_path = os.path.join(str(_league_dir), "config", "osa_top200.json") if _league_dir else None
         if _osa_path and os.path.exists(_osa_path):
             with open(_osa_path) as _f_osa:
-                _osa_names = _json_osa.load(_f_osa).get("ranks", [])
+                _osa_data = _json_osa.load(_f_osa)
+                _osa_names = _osa_data.get("ranks", [])
             _osa_rank_by_name = {name: i + 1 for i, name in enumerate(_osa_names)}
+            # Explicit player ranks preserve fractional averages when the
+            # in-game pipeline lists the same player more than once.
+            _osa_rank_by_pid = _osa_data.get("ranks_by_player_id", {})
     except Exception:
         pass
 
@@ -1663,10 +1691,16 @@ def get_draft_pool():
         from draft_model_comparison import load_comparison, annotate_rounds
         comparison = load_comparison(conn, get_cfg().league_dir, [r['pid'] for r in board['players']])
         annotate_rounds(board['players'], len(get_cfg().mlb_team_ids), comparison)
+        from statsplusplus.evaluation.defensive_paths import annotate_path_ranks
+        annotate_path_ranks(board['players'])
         board['comparison'] = {k:v for k,v in comparison.items() if k != 'players'}
+        board['defensive_paths_enabled'] = get_cfg().league_dir.name.lower() == 'ppl'
+        from run_environment_queries import environment_context
+        board['era_context'] = environment_context()
         return board
 
     def _build_prospect(rat):
+        from statsplusplus.utils.names import display_player_name
         p = dict(rat)
         ng = _norm_floor
         role_str = role_map.get(str(p.get("role") or 0), "position_player")
@@ -1698,7 +1732,7 @@ def get_draft_pool():
         pos_str = ROLE_MAP.get(p.get("role"), _POS_LABEL.get(p.get("pos"), "?"))
         college_hs = "College" if level == '10' else "HS" if level == '11' else ("HS" if (p.get("Age") or 0) <= 18 else "College")
         entry = {
-            "pid": p["ID"], "name": p["Name"], "age": p["Age"],
+            "pid": p["ID"], "name": display_player_name(p["Name"]), "age": p["Age"],
             "pos": pos_str, "bucket": bucket, "type": college_hs,
             "ovr": n(p["Ovr"]) or p.get("composite_score") or 0,
             "pot": n(p["Pot"]) or p.get("true_ceiling") or p.get("ceiling_score") or 0,
@@ -1712,11 +1746,21 @@ def get_draft_pool():
         _buffs, _concerns = _trait_notes(p.get("WrkEthic"), p.get("Int"), p.get("Lead"),
                                           p.get("Loy"), p.get("Greed"))
         entry["buffs"], entry["concerns"] = _buffs, _concerns
-        _po_type, _po_adapt = _personality_overrides_map.get(p["ID"], (None, None))
+        _po_type, _po_adapt = _personality_overrides_map.get(p["ID"], (p.get('PersonalityType'), p.get('Adaptability')))
+        # Partial override rows must not hide a known type or turn a missing
+        # adaptation grade into Normal. Both sources contain raw scout data.
+        if _po_type not in KNOWN_TYPES and p.get('PersonalityType') in KNOWN_TYPES:
+            _po_type = p['PersonalityType']
+        _po_adapt = trait_grade(_po_adapt) or trait_grade(p.get('Adaptability'))
         _type_info = _personality_type_info(_po_type, p.get("WrkEthic"), p.get("Lead"),
                                              p.get("Loy"), p.get("Greed"), p.get("Int"), _po_adapt)
         entry["personality_type"] = _type_info["label"]
         entry["personality_type_class"] = _type_info["class"]
+        entry["personality_evidence"] = _type_info["evidence"]
+        entry["personality_source"] = _type_info["source"]
+        entry["personality_support"] = _type_info["support"]
+        entry["personality_filter_concern"] = _type_info["selection_concern"]
+        entry["personality_filter_reasons"] = _type_info["selection_reasons"]
         if p["_is_pitcher"]:
             # Count viable pitches (pot >= 45)
             from statsplusplus.utils.positions import PITCH_FIELDS
@@ -1768,6 +1812,12 @@ def get_draft_pool():
             _bpw = _hitter_weights_by_bucket.get(_bpk, _hitter_weights_by_bucket.get("COF", {}))
             entry["bat_pot"] = compute_batting_composite(
                 ng(p.get("PotCntct")), ng(p.get("PotGap")), ng(p.get("PotPow")), ng(p.get("PotEye")), _bpw)
+            entry["batting_tools"] = {
+                key: [ng(p.get(cur) or 0), ng(p.get(pot) or 0)]
+                for key, cur, pot in (("con", "Cntct", "PotCntct"), ("gap", "Gap", "PotGap"),
+                                      ("pow", "Pow", "PotPow"), ("eye", "Eye", "PotEye"))
+            }
+            entry["batting_tools"]["spd"] = ng(p.get("Speed") or 0)
             _bp_grade = entry["best_position_grade"] or 0
             if (_bp_grade >= PP_MIN_POS_GRADE and (entry["bat_pot"] or 0) >= PP_MIN_BAT_POT
                     and _bp_grade - (entry["pot"] or 0) >= PP_MIN_EDGE):
@@ -1896,9 +1946,11 @@ def get_draft_pool():
                     if _v is not None:
                         _tools_r[key] = _v
                 entry["composite_vs_l"] = compute_composite_hitter(
-                    _tools_l, _hw, _def_cur, _def_w, _hit_transforms)
+                    _tools_l, _hw, _def_cur, _def_w, _hit_transforms,
+                    **(_rating_context.hitter_kwargs(bucket, age=p.get('Age'), level=p.get('level')) if _rating_context else {}))
                 entry["composite_vs_r"] = compute_composite_hitter(
-                    _tools_r, _hw, _def_cur, _def_w, _hit_transforms)
+                    _tools_r, _hw, _def_cur, _def_w, _hit_transforms,
+                    **(_rating_context.hitter_kwargs(bucket, age=p.get('Age'), level=p.get('level')) if _rating_context else {}))
             except Exception:
                 entry["composite_vs_l"] = entry["composite_vs_r"] = None
             entry["platoon_strong_side"] = _platoon_strong_side(p, ng, False)
@@ -1982,8 +2034,32 @@ def get_draft_pool():
             entry.setdefault("next_year_surplus", None)
             entry.setdefault("three_year_surplus", None)
 
+        # Draft discovery only: no mutation of canonical bucket, FV, surplus or model rounds.
+        entry["defensive_paths"] = {}
+        if _league_dir is not None and _league_dir.name.lower() == "ppl":
+            from statsplusplus.evaluation.defensive_paths import defensive_training_path
+            for _pos, _current, _potential, _range, _error, _arm, _dp, _experience in (
+                ("CF", "CF", "PotCF", "OFR", "OFE", "OFA", None, ("LF", "CF", "RF")),
+                ("SS", "SS", "PotSS", "IFR", "IFE", "IFA", "TDP", ("SS", "2B", "3B", "1B")),
+            ):
+                _path = defensive_training_path(_pos, age=p.get("Age"), current=n(p.get(_current)),
+                    potential=n(p.get(_potential)), range_rating=n(p.get(_range)),
+                    error=n(p.get(_error)), arm=n(p.get(_arm)), dp=n(p.get(_dp)) if _dp else None,
+                    has_experience=any((p.get(k) or 0)>0 for k in _experience), throws=p.get("Throws"),
+                    is_pitcher=p["_is_pitcher"], bat_potential=entry.get("bat_pot"))
+                if _path is not None:
+                    entry["defensive_paths"][_pos] = _path
+            _catcher_path = defensive_training_path('C', age=p.get('Age'), current=n(p.get('C')),
+                potential=n(p.get('PotC')), blocking=n(p.get('CBlk')), framing=n(p.get('CFrm')),
+                arm=n(p.get('CArm')), has_experience=(p.get('C') or 0)>0, throws=p.get('Throws'),
+                is_pitcher=p['_is_pitcher'], bat_potential=entry.get('bat_pot'))
+            if _catcher_path is not None:
+                entry['defensive_paths']['C'] = _catcher_path
+
         entry.setdefault("best_position", None)
         entry.setdefault("best_position_grade", None)
+        from run_environment_queries import draft_prime_context
+        entry['prime_environment'] = draft_prime_context(entry['age']) if not p['_is_pitcher'] else None
         entry.setdefault("specialist_score", None)
         entry.setdefault("specialist_label", None)
         entry.setdefault("composite_vs_l", None)
@@ -2002,7 +2078,7 @@ def get_draft_pool():
         entry["bonus_verdict"] = _verdict["label"]
         entry["bonus_verdict_class"] = _verdict["class"]
 
-        entry["osa_rank"] = _osa_rank_by_name.get(p["Name"])
+        entry["osa_rank"] = _osa_rank_by_pid.get(str(p["ID"]), _osa_rank_by_name.get(p["Name"]))
 
         return entry
 
@@ -2039,7 +2115,9 @@ def get_draft_pool():
         if slug and (cookie or token):
             _dc.configure(slug, cookie, token)
         raw = _dc.get_draft()
+        team_abbr = cfg.team_abbr_map
         picks = [{"pid": d["ID"], "name": d["Player Name"], "team": d["Team"],
+                  "team_abbr": team_abbr.get(int(d["Team ID"])),
                   "tid": d["Team ID"], "pos": d["Position"], "age": d["Age"],
                   "round": d["Round"], "pick": d["Pick In Round"],
                   "overall": d["Overall"], "college": d["College"],
@@ -2241,7 +2319,7 @@ def get_positional_rankings():
             JOIN players p ON pf.player_id = p.player_id
             JOIN latest_ratings r ON r.player_id = p.player_id
             LEFT JOIN dev_speed ds ON pf.player_id = ds.player_id AND ds.eval_date = pf.eval_date
-            WHERE pf.fv >= 40 AND p.age <= 25
+            WHERE pf.fv >= 35 AND p.age <= 25
             ORDER BY pf.fv DESC, pf.prospect_surplus DESC
         """).fetchall()
     else:
@@ -2252,13 +2330,18 @@ def get_positional_rankings():
             FROM prospect_fv pf
             JOIN players p ON pf.player_id = p.player_id
             JOIN latest_ratings r ON r.player_id = p.player_id
-            WHERE pf.fv >= 40 AND p.age <= 25
+            WHERE pf.fv >= 35 AND p.age <= 25
             ORDER BY pf.fv DESC, pf.prospect_surplus DESC
         """).fetchall()
 
+    # Premium-position discovery uses the same current-tool and hidden-
+    # potential paths as the draft board, without changing FV or role value.
+    from position_queries import eligibility_for_players
+    _premium_enabled = os.path.basename(str(getattr(cfg, 'league_dir', ''))).lower()=='ppl'
+    _premium_profiles = eligibility_for_players(r['player_id'] for r in prospect_rows) if _premium_enabled else {}
     result = []
     for key, cfg in _POS_GROUPS:
-        group = {"label": cfg["label"], "mlb": [], "prospects": []}
+        group = {"label": cfg["label"], "mlb": [], "prospects": [], "prospects_with_older": [], "older_trainees_hidden":0}
 
         # Collect all MLB players for this position (for median calculation)
         all_composites = []
@@ -2323,24 +2406,36 @@ def get_positional_rankings():
             p["vs_avg"] = p["composite"] - pos_median if p["composite"] and pos_median else 0
             p["tier"] = _gr_tier(p["rank"], _n_mlb, "pill")
 
-        # Assign prospects
+        # Eligible paths are filtered BEFORE selecting the top 20.
+        _candidates = []
         for r in prospect_rows:
-            if len(group["prospects"]) >= 20:
-                break
-            if _BUCKET_TO_GROUP.get(r["bucket"]) == key:
+            _path = (_premium_profiles.get(r['player_id'],{}).get('paths',{}).get(key)
+                     if key in ('C','CF','SS') else None)
+            _premium = _premium_enabled and key in ('C','CF','SS')
+            _matches = bool(_path and _path['primary']) if _premium else (_BUCKET_TO_GROUP.get(r['bucket'])==key and r['fv']>=40)
+            if _matches:
                 org_id = r["organization_id"] or r["parent_team_id"] or r["team_id"]
                 if org_id not in mlb_org_ids:
                     continue
-                group["prospects"].append({
+                _candidates.append({
                     "pid": r["player_id"], "name": r["name"], "age": r["age"],
                     "team": teams.get(org_id, "?"),
                     "fv": r["fv"], "fv_str": r["fv_str"], "risk": r["risk"],
                     "ceiling": r["true_ceiling"],
                     "surplus": round(r["prospect_surplus"] / _money_divisor(), 1) if r["prospect_surplus"] else 0,
                     "dev": _dev_cell(r, 12),
-                    "rank": len(group["prospects"]) + 1,
+                    "path": _path,
+                    "conversion": bool(_premium_profiles.get(r['player_id'],{}).get('conversion')),
+                    "bat_potential_tools": _premium_profiles.get(r['player_id'],{}).get('bat_potential_tools'),
+                    "rank": len(_candidates) + 1,
                 })
 
+        from statsplusplus.evaluation.defensive_paths import early_training_candidate
+        _is_path_group = _premium_enabled and key in ('C','CF','SS')
+        _focused = [p for p in _candidates if not _is_path_group or early_training_candidate(p['path'])]
+        group['older_trainees_hidden'] = len(_candidates)-len(_focused)
+        group['prospects'] = [{**p,'rank':i+1} for i,p in enumerate(_focused[:20])]
+        group['prospects_with_older'] = [{**p,'rank':i+1} for i,p in enumerate(_candidates[:20])]
         result.append((key, group))
 
     return result
@@ -2348,6 +2443,7 @@ def get_positional_rankings():
 
 # ── Waiver Wire ──────────────────────────────────────────────────────────
 
+@with_position_eligibility
 def get_waiver_wire():
     """Return players currently on waivers with evaluation context.
 

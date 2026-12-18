@@ -835,10 +835,38 @@ h2.league-header { color: #aaa; font-size: 0.95rem; text-transform: uppercase; l
 /* Prospect table */
 #tab-prospects { max-width: none; }
 .prospect-layout { display: flex; gap: 16px; align-items: flex-start; }
-.prospect-table-wrap { flex: 0 1 960px; min-width: 0; }
-#prospect-table td { padding: 2px 8px; }
+.prospect-table-wrap { flex: 1 1 0; min-width: 0; }
+.prospect-table-guide { margin: 0 0 12px; color: var(--text-dim); font-size: 11px; }
+.prospect-table-scroll { max-width: 100%; max-height: 75vh; overflow: auto; scrollbar-color: var(--text-dim) var(--surface); }
+.prospect-table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#tab-prospects .prospect-modes { flex-wrap: wrap; gap: 4px 12px; padding-bottom: 8px; }
+#tab-prospects .prospect-mode { white-space: nowrap; }
+#tab-prospects .prospect-filters { flex-wrap: wrap; }
+#prospect-table th, #prospect-table td { padding: 9px 12px; vertical-align: middle; }
+#prospect-table th { position: sticky; top: 0; z-index: 2; background: var(--surface); white-space: nowrap; }
+#prospect-table .prospect-player { position: sticky; left: 0; z-index: 1; min-width: 195px; white-space: nowrap; background: var(--bg); }
+#prospect-table th.prospect-player { z-index: 3; background: var(--surface); }
+#prospect-tbody tr:nth-child(even) .prospect-player { background: #0e131b; }
+#prospect-tbody tr.highlight .prospect-player { background: #172a25; }
+#prospect-tbody tr.row-active .prospect-player { background: #1c1c1d; }
+#prospect-table .prospect-dev { min-width: 115px; white-space: nowrap; }
+#prospect-table .prospect-paths { min-width: 220px; max-width: 280px; white-space: normal; }
+#prospect-table .position-eligibility { display: flex; gap: 5px; max-width: 256px; }
+#prospect-table .prospect-personality { min-width: 185px; max-width: 230px; white-space: normal; line-height: 1.5; }
+.prospect-type-source { display: block; margin-top: 3px; color: var(--text-dim); font-size: 11px; }
+#prospect-table .prospect-traits { min-width: 185px; }
+.prospect-trait-grid { display: grid; grid-template-columns: repeat(3, max-content); gap: 4px 12px; font-size: 11px; }
+.prospect-trait-grid > span { white-space: nowrap; }
+.prospect-trait-label { color: var(--text-dim); }
+.prospect-trait-grid strong { font-weight: 500; }
 #prospect-table .ht-cell { text-align: right; font-variant-numeric: tabular-nums; }
 #prospect-table { width: 100%; }
+@media (max-width: 1100px) {
+  .prospect-layout { flex-direction: column; }
+  .prospect-table-wrap { flex-basis: auto; width: 100%; }
+  #tab-prospects .prospect-panel { flex-basis: auto; width: 100%; position: static; max-height: none; }
+  #tab-prospects .prospect-filters { margin-left: 0; }
+}
 
 /* Prospect side panel */
 .prospect-panel { flex: 0 0 300px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 16px; position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; }
@@ -1635,6 +1663,11 @@ td.stat-bad  { color: var(--red); }
 .draft-sidebar { width: 420px; flex: 0 0 420px; display: flex; flex-direction: column; gap: 8px; position: sticky; top: 8px; }
 .draft-top-panels { display: flex; gap: 12px; margin-bottom: 12px; min-height: 180px; }
 .draft-detail-panel { overflow-y: auto; max-height: calc(100vh - 280px); }
+.draft-falsone-comparison { margin-top: 16px; }
+.draft-falsone-comparison p { margin: 6px 0 10px; font-size: 12px; }
+.draft-falsone-comparison table { width: 100%; font-size: 13px; }
+.draft-falsone-comparison th { text-align: left; font-weight: 500; }
+.draft-falsone-comparison td { text-align: right; font-variant-numeric: tabular-nums; }
 .draft-my-picks-panel { width: auto; min-width: auto; }
 #my-picks-list { max-height: 156px; overflow-y: auto; }
 .draft-board-panel { overflow-y: auto; max-height: calc(100vh - 220px); }
@@ -2010,3 +2043,8 @@ td.stat-bad  { color: var(--red); }
    always greyed out and red, with or without Highlight Personality. */
 .draft-row.draft-unsignable:not(.draft-picked) { opacity: 0.45; background: rgba(244, 67, 54, 0.10); box-shadow: inset 3px 0 0 var(--red, #f44336); }
 .draft-row.draft-unsignable:not(.draft-picked) td, .draft-row.draft-unsignable:not(.draft-picked) td a { color: #ef5350; }
+.drafted-by {
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.4;
+}

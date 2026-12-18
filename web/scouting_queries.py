@@ -18,6 +18,8 @@ the point is "how do my own players stack up," not "are they good enough
 to be a fresh target."
 """
 
+from position_queries import with_position_eligibility
+
 import os, sys
 import datetime
 
@@ -33,6 +35,7 @@ from statsplusplus.evaluation.park_fit import (
 from statsplusplus.evaluation.composite import compute_composite_hitter, compute_composite_pitcher
 from statsplusplus.evaluation.constants import DEFENSIVE_WEIGHTS
 from statsplusplus.data.evaluation_engine import load_tool_weights
+from statsplusplus.evaluation.run_environment import load_rating_context
 from statsplusplus.data.db import get_conn
 from web_league_context import get_db, get_cfg, money_divisor as _money_divisor, level_map
 
@@ -167,14 +170,15 @@ def _newly_confirmed_pids(conn):
     return latest_high - prior_high
 
 
-def _build_entries(rows, ratings_scale, park, hitter_weights, pitcher_weights, newly_confirmed, is_mine, is_theirs=False, tool_transforms=None):
+def _build_entries(rows, ratings_scale, park, hitter_weights, pitcher_weights, newly_confirmed, is_mine, is_theirs=False, tool_transforms=None, rating_context=None):
     """Turn raw _ROW_COLUMNS_SQL rows into player entry dicts — the exact
     same computation (tools, park fit, defensive rating, vR/vL composite,
     surplus) regardless of whether the source is the free-agent pool or a
     roster-comparison query, so "mine" and "target" entries are always
     directly comparable.
     """
-    tool_transforms = tool_transforms or {}
+    rating_context = rating_context or load_rating_context(get_cfg().league_dir)
+    tool_transforms = tool_transforms or (rating_context.transforms if rating_context.enabled else {})
     out = []
     for r in rows:
         (pid, name, age, pos, role, level, bats, acc, comp, ceil_score, true_ceil,
@@ -276,8 +280,9 @@ def _build_entries(rows, ratings_scale, park, hitter_weights, pitcher_weights, n
             if eye_l is not None:
                 vl_tools["eye"] = n(eye_l)
             try:
-                vr_score = compute_composite_hitter(vr_tools, weights, defense, def_weights, tool_transforms.get("hitter"))
-                vl_score = compute_composite_hitter(vl_tools, weights, defense, def_weights, tool_transforms.get("hitter"))
+                context = rating_context.hitter_kwargs(group, age=age, level=level)
+                vr_score = compute_composite_hitter(vr_tools, weights, defense, def_weights, tool_transforms.get("hitter"), **context)
+                vl_score = compute_composite_hitter(vl_tools, weights, defense, def_weights, tool_transforms.get("hitter"), **context)
             except Exception:
                 vr_score = vl_score = None
 
@@ -317,6 +322,7 @@ def _build_entries(rows, ratings_scale, park, hitter_weights, pitcher_weights, n
     return out
 
 
+@with_position_eligibility
 def get_scouting_targets(high_confidence=False, team_id=None, roster_view=None):
     """Same lists either way — high_confidence=False (default, powers
     /scouting) restricts to Average/Low/Very Low/unscouted, the players
@@ -738,6 +744,7 @@ def import_rule5_eligible(file_bytes, league_dir=None):
     return len(pids)
 
 
+@with_position_eligibility
 def get_team_compare(my_team_id, my_scope, their_team_id, their_scope):
     """Roster-vs-roster comparison: my team/org vs one other team/org,
     comingled into the same ranked lists per position — no accuracy split

@@ -573,6 +573,12 @@ def load_tool_weights(league_dir: Path) -> dict:
                      config_path)
         return dict(DEFAULT_TOOL_WEIGHTS)
 
+    # PPL's visible Bat OVR/current/potential indices must use the same
+    # batting balance as the active run-space model, not a different WAR
+    # regression that double-counts correlated offensive tools.
+    if league_dir.name.lower() == 'ppl' and weights.get('source') == 'calibrated':
+        from statsplusplus.evaluation.run_environment import align_batting_weights
+        weights = align_batting_weights(weights)
     return weights
 
 
@@ -2191,6 +2197,7 @@ def _run_impl(conn: sqlite3.Connection, league_dir: Path) -> None:
 
     # -- Load tool weights --
     weights = load_tool_weights(league_dir)
+    _ratings_first = league_dir.name.lower() == 'ppl'
     hitter_weights = weights.get("hitter", DEFAULT_TOOL_WEIGHTS["hitter"])
     pitcher_weights = weights.get("pitcher", DEFAULT_TOOL_WEIGHTS["pitcher"])
 
@@ -2213,6 +2220,10 @@ def _run_impl(conn: sqlite3.Connection, league_dir: Path) -> None:
 
     # -- Load league averages for MLB stat blending --
     lg_obp, lg_slg, lg_era = _load_league_averages(league_dir)
+    _pitcher_baselines = None
+    if _ratings_first:
+        from statsplusplus.evaluation.observation_policy import pitcher_league_baselines
+        _pitcher_baselines = pitcher_league_baselines(conn,_lc.year)
 
     # Current season year — used to age-discount stale qualifying seasons in
     # the stat blend (a season 4+ years old should not drive today's composite).
@@ -2240,11 +2251,14 @@ def _run_impl(conn: sqlite3.Connection, league_dir: Path) -> None:
     # batting and pitching. Falls back to empty set if unavailable.
     stat_two_way: set = set()
     try:
-        from statsplusplus.config.league_config import LeagueConfig; _lc = LeagueConfig()
         game_date = _lc.game_date
         if game_date:
             from statsplusplus.evaluation.war import load_stat_history as _load_stat_history
-            _, _, stat_two_way = _load_stat_history(conn, game_date)
+            # No-DH starters routinely exceed the default 130-AB threshold.
+            # Use this batch's league rules so pitching evidence is not routed
+            # through the separate two-way-player scoring path by mistake.
+            _, _, stat_two_way = _load_stat_history(conn, game_date,
+                dh_rule=_lc.settings.get('dh_rule', 'Universal DH'))
     except Exception as exc:
         log.warning("Could not load stat-based two-way set: %s — falling back to tool-based detection only", exc)
 
@@ -2646,17 +2660,36 @@ def _run_impl(conn: sqlite3.Connection, league_dir: Path) -> None:
         mlb_stat_2080_values = []
         _run_space_hitter = (_run_space and not is_pitcher and not two_way
                              and bucket in ("C","SS","2B","3B","CF","COF","1B"))
-        if is_mlb and _run_space_hitter:
+        if is_mlb and _ratings_first and two_way:
+            # A single hitting/pitching performance line cannot adjust a
+            # combined two-way grade coherently. Retain the pure skill anchor.
+            composite_score = tool_only_score
+        elif is_mlb and _run_space_hitter:
             # Run-space per-facet convergence: blend observed CAREER facet runs
             # (wRAA / UBR / ZR) into the run-space composite, replacing the OPS+
             # compute_composite_mlb blend so composite & WAR share one run total.
-            observed = _observed_career_facets(conn, player_id, _run_space, bucket=bucket)
+            if _ratings_first:
+                from statsplusplus.evaluation.observation_policy import recent_hitter_facets
+                observed = recent_hitter_facets(conn,player_id,_run_space,bucket,_lc.year)
+            else:
+                observed = _observed_career_facets(conn, player_id, _run_space, bucket=bucket)
             if observed:
                 composite_score = compute_composite_hitter(
                     hitter_tools, h_weights, defense_tools, def_weights, hitter_transforms,
                     run_space=_run_space, bucket=bucket,
                     positional_models=_positional_models, observed=observed,
                 )
+                if _ratings_first:
+                    from statsplusplus.evaluation.observation_policy import bound_observed_composite
+                    sample=max(observed.get('bat_pa',0),observed.get('br_pa',0),observed.get('fld_ip',0)/2.25)
+                    composite_score=bound_observed_composite(tool_only_score,composite_score,sample)
+        elif is_mlb and _ratings_first and is_pitcher and not two_way:
+            from statsplusplus.evaluation.observation_policy import recent_pitcher_signal, observation_weight, bound_observed_composite
+            signal,sample=recent_pitcher_signal(conn,player_id,_lc.year,lg_era,_pitcher_baselines)
+            if signal is not None:
+                share=observation_weight(bucket,sample)
+                composite_score=bound_observed_composite(tool_only_score,
+                    (1-share)*tool_only_score+share*signal,sample,role=bucket)
         elif is_mlb:
             stat_seasons = _load_qualifying_stat_seasons(conn, player_id, is_pitcher)
             if stat_seasons:
@@ -2705,7 +2738,7 @@ def _run_impl(conn: sqlite3.Connection, league_dir: Path) -> None:
         # The MiLB contribution is scaled DOWN as MLB sample grows.
         # Skip for run-space hitters — their MiLB signal is already folded in per
         # facet (Step 1) at the run level; the OPS+ blend here would double-count.
-        if milb_averages and not _run_space_hitter:
+        if milb_averages and not _run_space_hitter and not (_ratings_first and is_mlb):
             milb_seasons = _load_milb_stat_seasons(conn, player_id, is_pitcher, milb_averages)
             if milb_seasons:
                 disc_key = "pitcher" if is_pitcher else "hitter"

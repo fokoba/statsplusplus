@@ -621,24 +621,26 @@ def _run_space_hitter_composite(tools, defense, bucket, run_space, positional_mo
     # defense stays tool-based — MLB ZR is used directly via the tool curve and
     # observed-ZR blending is handled at the run level when provided).
     if observed:
+        ratings_first = bool(observed.get('ratings_first'))
+        from .observation_policy import observation_weight
         bat_pa = observed.get("bat_pa", 0.0)
         if observed.get("bat_runs") is not None and bat_pa > 0:
-            scb = _fr.facet_stat_confidence("bat", bat_pa)
+            scb = observation_weight('bat',bat_pa) if ratings_first else _fr.facet_stat_confidence("bat", bat_pa)
             bat_tool = (1 - scb) * bat_tool + scb * observed["bat_runs"]
         br_pa = observed.get("br_pa", 0.0)
         if observed.get("br_runs") is not None and br_pa > 0:
-            scr = _fr.facet_stat_confidence("baserunning", br_pa)
+            scr = observation_weight('baserunning',br_pa) if ratings_first else _fr.facet_stat_confidence("baserunning", br_pa)
             br_tool = (1 - scr) * br_tool + scr * observed["br_runs"]
         fld_ip = observed.get("fld_ip", 0.0)
         if not neutral_position and observed.get("fld_runs") is not None and fld_ip > 0:
-            scf = _fr.facet_stat_confidence("fielding", fld_ip)
+            scf = observation_weight('fielding',fld_ip) if ratings_first else _fr.facet_stat_confidence("fielding", fld_ip)
             obs_fld = observed["fld_runs"]
             # Positional ZR difficulty bonus (data-driven, calibrated per
             # league): real demonstrated +ZR at a position where few players
             # clear 0 (e.g. CF/SS) counts for more than the same +ZR at an
             # easy position. Only rewards a POSITIVE observed reading — it
             # doesn't add extra punishment for below-average defense.
-            if obs_fld > 0:
+            if obs_fld > 0 and not ratings_first:
                 diff_mult = (run_space.get("fld_difficulty") or {}).get(bucket, 1.0)
                 obs_fld = obs_fld * diff_mult
             fld = (1 - scf) * fld + scf * obs_fld

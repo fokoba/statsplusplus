@@ -1,0 +1,48 @@
+{% extends 'base.html' %}
+{% block content %}
+<h1>Position Finder</h1>
+<p class="eligibility-note">Find defenders by what they can play now, learn through reps, or potentially reach through tool improvement. Every listed role is scanned, including pitchers. FV, surplus and valuation positions remain unchanged.</p>
+{% if enabled %}
+<div class="panel">
+<form class="position-finder-controls" id="position-finder-form">
+  <label>Position<select name="position">{% for pos in ['CF','SS','C','1B','2B','3B','LF','RF'] %}<option>{{ pos }}</option>{% endfor %}</select></label>
+  <label>Readiness<select name="mode"><option value="all">All primary paths</option><option value="ready">Meets target now</option><option value="experience">Position reps needed</option><option value="training">Tool improvement needed</option><option value="scouting">Position potential unreported</option><option value="borderline">Borderline CF now</option><option value="longer_shot">Longer shots only</option></select></label>
+  <label>Organization<select name="team"><option value="">Entire PPL (including FA / draft)</option>{% for tid,name in teams %}<option value="{{ tid }}"{% if tid==my_team_id %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+  <label>Listed role<select name="kind"><option value="all">All roles</option><option value="pitchers">Pitchers / conversions</option><option value="hitters">Position players</option></select></label>
+  <label>Player<input name="search" placeholder="Search name" maxlength="120"></label>
+  <label title="Show age-24+ C/SS/CF trainees too; already target-ready defenders remain visible either way."><input type="checkbox" name="include_older" value="1"> Include older candidates</label>
+  <button type="submit" class="btn">Find candidates</button>
+</form>
+<p class="eligibility-note text-dim">Elite C guide: 70 current / 65 blocking / 70 framing / 65 arm. CF: 65 current / 70 OFR (70/70 ideal); SS: 70 current / 70 IFR. Other positions: 65 current. Reps uses exported position potential with current tools. C discovery ranks 45% framing / 35% blocking / 20% arm, then fit including position potential and age runway. Training paths do not promise lab gains; catcher reps are needed before assuming lab eligibility. Pitcher batting potential must be evaluated separately.</p>
+<p id="position-finder-status" role="status">Loading candidates…</p>
+<div class="eligibility-table-scroll"><table id="position-finder-table" class="sortable"><thead><tr>
+<th class="left">Player</th><th>Age</th><th>Listed</th><th>Team</th><th>Level</th><th>Current</th><th>Position Pot</th><th>Range / C Tools</th><th class="left">Assessment</th><th class="left">Bat POT<br>C / G / P / E</th><th class="left">Notes</th>
+</tr></thead><tbody></tbody></table></div>
+</div>
+<script>
+(function(){
+  var form=document.getElementById('position-finder-form'),status=document.getElementById('position-finder-status');
+  var requestVersion=0;
+  var initial=new URLSearchParams(location.search);['team','position','mode','kind','search'].forEach(function(k){if(initial.has(k))form.elements[k].value=initial.get(k);});
+  form.elements.include_older.checked=['1','true','on'].indexOf(initial.get('include_older'))>=0;
+  function grade(v){return v==null?'—':v;}
+  function load(){
+    var version=++requestVersion,params=new URLSearchParams(new FormData(form));status.textContent='Loading candidates…';
+    fetch('/api/position-finder?'+params).then(function(r){if(!r.ok)throw new Error('Unable to load candidates.');return r.json();}).then(function(data){
+      if(version!==requestVersion)return;
+      status.textContent=data.total+' candidates · showing '+data.players.length+'. Sorted by readiness, then '+(data.position==='C'?'catcher tool foundation and fit.':'range and positional potential.');
+      if(data.hidden_older)status.textContent+=' '+data.hidden_older+' older trainees hidden. Age 24 is an early-focus guide, not a training cutoff.';
+      document.querySelector('#position-finder-table tbody').innerHTML=data.players.map(function(p){var d=p.fit,esc=PositionEligibility.escape;
+        var bat=['cntct','gap','pow','eye'].map(function(k){return grade(p.bat_potential_tools[k]);}).join(' / ');
+        var notes=d.notes.slice();if(p.conversion)notes.push('Pitcher conversion: assess the bat separately.');
+        var tools=data.position==='C'?'Blk '+grade(d.blocking)+' / Frm '+grade(d.framing)+' / Arm '+grade(d.arm):(d.range_name?esc(d.range_name)+' '+grade(d.range):'—');
+        return '<tr data-pid="'+p.pid+'"><td class="left"><a class="player-link" href="/player/'+p.pid+'">'+esc(p.name)+'</a></td><td>'+grade(p.age)+'</td><td>'+esc(p.pos)+'</td><td>'+esc(p.team)+'</td><td>'+esc(p.level)+'</td><td>'+grade(d.current)+'</td><td>'+grade(d.potential)+'</td><td>'+tools+'</td><td><span class="eligibility-badge eligibility-'+d.state+'">'+esc(d.label)+'</span></td><td>'+bat+'</td><td class="left" style="white-space:normal;min-width:240px">'+esc(notes.join(' '))+'</td></tr>';
+      }).join('');
+      if(!data.players.length)document.querySelector('#position-finder-table tbody').innerHTML='<tr><td colspan="11">No candidates meet these filters.</td></tr>';
+    }).catch(function(e){if(version===requestVersion)status.textContent=e.message;});
+  }
+  form.addEventListener('submit',function(e){e.preventDefault();load();});form.addEventListener('change',load);load();
+})();
+</script>
+{% else %}<p>These defensive targets are currently configured for PPL only.</p>{% endif %}
+{% endblock %}

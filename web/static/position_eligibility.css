@@ -1,0 +1,16 @@
+.position-eligibility { display:inline-flex; gap:3px; flex-wrap:wrap; max-width:360px; vertical-align:middle; font-size:11px; }
+.eligibility-badge { display:inline-block; padding:2px 5px; border:1px solid var(--border); border-radius:4px; white-space:nowrap; font-size:11px; }
+.eligibility-ready { color:#73d9a4; border-color:#366b50; }
+.eligibility-experience { color:#8dc4ff; border-color:#3a587c; }
+.eligibility-training,.eligibility-borderline { color:#edc17b; border-color:#715b37; }
+.eligibility-conversion { color:var(--text-dim); font-style:italic; }
+.eligibility-panel { margin:14px 0; }
+.eligibility-panel summary { display:flex; gap:12px; flex-wrap:wrap; align-items:center; cursor:pointer; }
+.eligibility-note { font-size:12px; line-height:1.6; margin:10px 0; }
+.eligibility-table-scroll { overflow-x:auto; }
+.eligibility-detail-table { width:100%; font-size:12px; }
+.eligibility-detail-table td:last-child { white-space:normal; min-width:230px; max-width:600px; line-height:1.5; }
+.position-finder-controls { display:flex; flex-wrap:wrap; gap:12px; align-items:end; margin:14px 0; }
+.position-finder-controls label { display:flex; flex-direction:column; gap:4px; font-size:12px; }
+.position-finder-controls select,.position-finder-controls input { background:var(--surface); color:var(--text); border:1px solid var(--border); padding:7px; border-radius:4px; }
+.eligibility-col { white-space:normal; min-width:170px; max-width:360px; }

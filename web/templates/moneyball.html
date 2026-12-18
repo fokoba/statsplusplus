@@ -162,12 +162,12 @@
 <div class="panel" style="margin-top:16px;">
   <h2>Projected WAR by Team <span style="font-weight:400; color:var(--text-dim); font-size:12px">— every team, click any column to sort</span></h2>
   <div class="mb-subtitle">
-    Each team's players from the league-wide projection below, rolled up. <strong>Baseline</strong> is the sum of the
-    players' projected end-of-season WAR. <strong>Floor</strong> and <strong>Ceiling</strong> combine the players' backtested
-    10th/90th percentile offsets as independent errors, so a team's spread is narrower than the sum of every
-    player's worst or best case. <strong>Players</strong> counts how many of the team's players are covered (enough
-    current-season sample and a prior season on record), so compare totals with that in mind.
-    <span class="pos">Highlighted</span>: your team.
+    <strong>Baseline = WAR already earned for this club + projected remaining WAR.</strong>
+    Earned WAR includes all season contributors, even players since traded or optioned. Remaining WAR uses
+    the current active/IL roster: the saved role plan for Philadelphia and inferred usage for other teams.
+    Floors and ceilings combine remaining-workload planning uncertainty; they are not validated team-level
+    10th/90th percentiles. <strong>Players</strong> counts current roster players being forecast.
+    Salary covers those players, after recorded retention, rather than the entire organization payroll.
   </div>
   <div class="pw-table-wrap">
     <table id="team-proj-table">
@@ -177,11 +177,11 @@
           <th data-sort="str" class="left">Team</th>
           <th data-sort="num" title="Current record">W-L</th>
           <th data-sort="num" title="Current winning percentage">Win%</th>
-          <th data-sort="num" title="Players covered by the projection">Players</th>
-          <th data-sort="num" title="Observed WAR so far this season">Current WAR</th>
+          <th data-sort="num" title="Current active/IL players receiving a remaining-season forecast">Players</th>
+          <th data-sort="num" title="WAR already earned, including pitcher batting. Team totals credit all season contributors to the club where it was earned.">Current WAR</th>
           <th data-sort="num" data-sort-selected="desc" title="Projected end-of-season WAR (sum of player baselines)">Baseline WAR</th>
-          <th data-sort="num" title="Bottom-10% outcome, errors combined as independent">Floor WAR</th>
-          <th data-sort="num" title="Top-10% outcome, errors combined as independent">Ceiling WAR</th>
+          <th data-sort="num" title="Planning floor; remaining-season errors combined as independent">Floor WAR</th>
+          <th data-sort="num" title="Planning ceiling; remaining-season errors combined as independent">Ceiling WAR</th>
           <th data-sort="num">Baseline $</th>
           <th data-sort="num">Salary</th>
           <th data-sort="num" title="Baseline $ minus salary">Surplus</th>
@@ -214,17 +214,17 @@
 {# ── Projected End-of-Season WAR — league-wide ── #}
 {% set pw = pw_data %}
 <div class="panel" style="margin-top:16px;">
-  <h2>Projected End-of-Season WAR <span style="font-weight:400; color:var(--text-dim); font-size:12px">— league-wide, empirically calibrated</span></h2>
+  <h2>Projected End-of-Season WAR <span style="font-weight:400; color:var(--text-dim); font-size:12px">— league-wide, workload-aware</span></h2>
   <div class="mb-subtitle">
-    <strong>Baseline</strong> blends this season's observed pace with real season-by-season track record (recency-weighted,
-    heavier weight on more of the season being played). <strong>Floor</strong> and <strong>Ceiling</strong> are NOT a guessed
-    spread — they come from backtesting every completed player-season in this league's own history: for each one, a baseline
-    was projected from only the seasons before it, then compared to what actually happened. The floor/ceiling shown are the
-    10th/90th percentile of that real error distribution, bucketed by hitter/pitcher and by projection tier.
-    Players are excluded (not just flagged) below a minimum current-season sample ({{ pw.n_excluded_small_sample }} players)
-    or with no qualifying prior season on record to backtest against ({{ pw.n_excluded_no_track_record }} players).
-    Two-way players are excluded for now (not modeled separately yet). This is a standalone in-season metric — it does not
-    change the Contracts/surplus figures above.
+    As of {{ pw.game_date }}. <strong>Baseline</strong> keeps WAR already earned and adds a remaining-season
+    forecast using ratings, prior WAR per PA/IP and a regressed current-season rate. Current WAR on player rows
+    includes all clubs and both batting and pitching contributions. Small samples and rookies remain included,
+    with less weight on their observed rates. Only active MLB and injured-list players appear; DFA players do not.
+    <strong>Floor/ceiling</strong> are planning bands based on completed historical seasons
+    ({{ pw.calibration.first_target_year }}–{{ pw.calibration.last_target_year }}), shrinking with remaining
+    opportunities. The player list defaults to active players; injured-list players can be shown below and
+    remain included in team forecasts. These bands are not guaranteed percentile outcomes. Hover over workload and confidence
+    for assumptions. This view does not alter standard player valuations.
   </div>
 
   <div class="pw-controls">
@@ -239,6 +239,13 @@
       <option value="Established">Established</option>
       <option value="Developing">Developing</option>
       <option value="Early">Early</option>
+      <option value="Ratings-led">Ratings-led</option>
+      <option value="Final">Final</option>
+    </select>
+    <select id="pw-status-filter">
+      <option value="Active" selected>Active only</option>
+      <option value="">Active + injured list</option>
+      <option value="IL">Injured list only</option>
     </select>
   </div>
 
@@ -249,29 +256,33 @@
           <th data-sort="str" class="left">Player</th>
           <th data-sort="str">Team</th>
           <th data-sort="str">Pos</th>
+          <th data-sort="str">Status</th>
           <th data-sort="num">Age</th>
-          <th data-sort="str" title="How much of the season has been played, driving how much weight current-season stats get in the baseline">Confidence</th>
-          <th data-sort="num" title="Observed WAR so far this season">Current WAR</th>
-          <th data-sort="num" title="Most recent qualifying full prior season">Prior FS WAR</th>
+          <th data-sort="str" title="Evidence available for the remaining-season rate; small samples are regressed toward ratings and history">Confidence</th>
+          <th data-sort="num" title="WAR already earned, including pitcher batting. Team totals credit all season contributors to the club where it was earned.">Current WAR</th>
+          <th data-sort="num" title="Most recent prior MLB season, at that season’s actual workload">Prior WAR</th>
+          <th data-sort="num" title="Estimated remaining PA for hitters or IP for pitchers">Remaining PA/IP</th>
           <th data-sort="num" data-sort-selected="desc" title="Blended projection for how this season ends up">Baseline WAR</th>
-          <th data-sort="num" title="Empirical bottom-10% outcome">Floor WAR</th>
-          <th data-sort="num" title="Empirical top-10% outcome">Ceiling WAR</th>
+          <th data-sort="num" title="Remaining-workload planning floor from historical errors">Floor WAR</th>
+          <th data-sort="num" title="Remaining-workload planning ceiling from historical errors">Ceiling WAR</th>
           <th data-sort="num">Baseline $</th>
           <th data-sort="num">Salary</th>
           <th data-sort="num">Surplus</th>
-          <th data-sort="num" data-sort-best="low" title="Actual salary / baseline WAR — lower means better value">Observed $/WAR</th>
+          <th data-sort="num" data-sort-best="low" title="Actual salary / baseline WAR — lower means better value">Projected $/WAR</th>
         </tr>
       </thead>
       <tbody>
         {% for p in pw.players %}
-        <tr data-group="{{ p.group }}" data-confidence="{{ p.confidence }}" data-search="{{ p.name|lower }} {{ p.team_name|lower }} {{ p.team_abbr|lower }}">
+        <tr data-group="{{ p.group }}" data-status="{{ p.status }}" data-confidence="{{ p.confidence }}" data-search="{{ p.name|lower }} {{ p.team_name|lower }} {{ p.team_abbr|lower }}">
           <td class="left"><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a></td>
           <td><a class="team-link" href="/team/{{ p.team_id }}">{{ p.team_abbr }}</a></td>
           <td>{{ p.bucket }}</td>
+          <td>{{ p.status }}</td>
           <td>{{ p.age }}</td>
-          <td><span class="pw-conf pw-conf-{{ p.confidence|lower }}" title="{{ p.season_pct }}% of season played">{{ p.confidence }}</span></td>
+          <td><span class="pw-conf pw-conf-{{ p.confidence|lower }}" title="{{ p.notes }} {{ p.season_pct }}% of this team’s schedule played.">{{ p.confidence }}</span></td>
           <td>{{ p.current_war }}</td>
-          <td>{{ p.prior_war }} <span style="color:var(--text-dim); font-size:11px">'{{ (p.prior_year|string)[-2:] }}</span></td>
+          <td>{% if p.prior_year %}{{ p.prior_war }} <span style="color:var(--text-dim); font-size:11px">'{{ (p.prior_year|string)[-2:] }}</span>{% else %}—{% endif %}</td>
+          <td data-sort-value="{{ p.remaining_workload }}" title="{{ p.workload_source }}; {{ p.available_games }} estimated available team games remain">{{ p.remaining_workload }} {{ p.sample_unit }}</td>
           <td>{{ p.baseline_war }}</td>
           <td class="neg">{{ p.floor_war }}</td>
           <td class="pos">{{ p.ceiling_war }}</td>
@@ -291,6 +302,7 @@
   const search = document.getElementById('pw-search');
   const groupFilter = document.getElementById('pw-group-filter');
   const confFilter = document.getElementById('pw-confidence-filter');
+  const statusFilter = document.getElementById('pw-status-filter');
   const rows = Array.from(document.querySelectorAll('#pw-table tbody tr'));
 
   function applyFilters() {
@@ -301,12 +313,15 @@
       const matchesSearch = !q || row.dataset.search.includes(q);
       const matchesGroup = !g || row.dataset.group === g;
       const matchesConf = !c || row.dataset.confidence === c;
-      row.style.display = (matchesSearch && matchesGroup && matchesConf) ? '' : 'none';
+      const matchesStatus = !statusFilter.value || row.dataset.status === statusFilter.value;
+      row.style.display = (matchesSearch && matchesGroup && matchesConf && matchesStatus) ? '' : 'none';
     });
   }
   search.addEventListener('input', applyFilters);
   groupFilter.addEventListener('change', applyFilters);
   confFilter.addEventListener('change', applyFilters);
+  statusFilter.addEventListener('change', applyFilters);
+  applyFilters();
 })();
 </script>
 

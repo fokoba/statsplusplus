@@ -19,6 +19,8 @@ on it, so nothing here re-implements the model.
 
 from __future__ import annotations
 
+from position_queries import with_position_eligibility
+
 import csv
 import io
 import json
@@ -99,13 +101,13 @@ def _num(v):
 
 
 def _trait(v):
-    v = (v or "").strip().upper()
-    return v if v in ("H", "N", "L") else None
+    from statsplusplus.evaluation.personality import trait_grade
+    return trait_grade(v)
 
 
 def combine_traits(reports: list[dict]) -> dict:
     """One value per makeup trait across scouts: the accuracy-weighted majority
-    of the scouts that actually know it (None if none do; ties resolve to N)."""
+    of the scouts that actually know it (None if none do or votes are tied)."""
     out = {}
     for k in ("lead", "loy", "adaptability", "greed", "wrk_ethic", "int_"):
         score: dict[str, float] = {}
@@ -118,7 +120,7 @@ def combine_traits(reports: list[dict]) -> dict:
             continue
         best = max(score.values())
         winners = [v for v, sc in score.items() if abs(sc - best) < 1e-9]
-        out[k] = winners[0] if len(winners) == 1 else "N"
+        out[k] = winners[0] if len(winners) == 1 else None
     return out
 
 
@@ -134,6 +136,7 @@ def personality_summary(reports: list[dict]) -> dict:
     known = sum(1 for v in t.values() if v)
     return {"buffs": f["buffs"], "concerns": f["concerns"],
             "type": f["personality_type"], "type_class": f["personality_type_class"],
+            "evidence": f["personality_evidence"], "source": f["personality_source"],
             "known": known, "traits": t}
 
 
@@ -445,6 +448,7 @@ def save_store(league_dir, store: dict) -> None:
 _cache: dict = {}
 
 
+@with_position_eligibility
 def build_report(league_dir) -> dict:
     """Full page payload from whatever is stored."""
     league_dir = Path(league_dir)
@@ -625,11 +629,13 @@ def mixed_plan(rows, cash, buffer, exclude_types, pins=None, depth_below=0):
     pool, out_rows = [], []
     for r in rows:
         r["plan_tier"], r["plan_bid"], r["plan_note"] = None, 0, ""
+        r["plan_excluded_personality"] = False
         s = r["blend"]["surplus"]
         ex = _excluded_type(r, exclude_types)
         if s <= 0:
             continue
         if ex:
+            r["plan_excluded_personality"] = True
             r["plan_note"] = f"Excluded: {r['personality']['type']}"
             continue
         if (r.get("demand") or 0) > s / 3:

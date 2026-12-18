@@ -187,17 +187,20 @@ def get_war_pace(player_id, league_dir=None, conn=None):
 
         if s["war"] is None:
             return None
-        pace = _war_pace_pkg(float(s["war"]), float(sample), bucket, games_per_season=gps)
+        tid = _current_mlb_team(conn, player_id)
+        team_games = _team_games(conn, tid, cy) if bucket in ("SP", "RP") else None
+        pace = _war_pace_pkg(float(s["war"]), float(sample), bucket, games_per_season=gps,
+                             team_games_played=team_games)
         if pace is None:
             return None
         injured_note = None
-        tid = _current_mlb_team(conn, player_id)
         done = _season_done(conn, tid, gps, cy)
         avail = None if done else _games_available(conn, player_id, tid, gps, cy)
         if done:
             pace, injured_note = round(float(s["war"]), 2), "final - regular season complete"
         elif avail is not None:
-            pace = _injury_pace_pkg(float(s["war"]), float(sample), bucket, gps, avail)
+            pace = _injury_pace_pkg(float(s["war"]), float(sample), bucket, gps, avail,
+                                   team_games_played=team_games)
             injured_note = "injured - projected from games he can still play"
         return {
             "pace_note": injured_note,
@@ -207,6 +210,7 @@ def get_war_pace(player_id, league_dir=None, conn=None):
             "pace_war": pace,
             "is_historic": pace >= HISTORIC_PACE_WAR,
             "games_per_season": gps,
+            "team_games_played": team_games,
             "year": cy,
             "pace_confidence": _pace_confidence_pkg(float(sample), _min_sample_for(bucket)),
             **_tier_fields(pace),
@@ -235,6 +239,13 @@ def get_all_war_paces(league_dir=None, conn=None):
         team_of = {r["player_id"]: r["tid"] for r in conn.execute(
             "SELECT player_id, COALESCE(NULLIF(parent_team_id,0), team_id) AS tid FROM players").fetchall()}
         done = {}
+        games_played = {}
+
+        def _played(pid, year):
+            key = (team_of.get(pid), year)
+            if key not in games_played:
+                games_played[key] = _team_games(conn, key[0], year)
+            return games_played[key]
 
         def _adj(pid, war, sample, bucket, pace, year=None):
             tid = team_of.get(pid)
@@ -247,7 +258,9 @@ def get_all_war_paces(league_dir=None, conn=None):
             avail = _remaining_available(conn, team_of.get(pid), gps, injured[pid], year)
             if avail is None:
                 return pace, None
-            return (_injury_pace_pkg(war, sample, bucket, gps, avail) or pace), "injured - projected from games he can still play"
+            adjusted = _injury_pace_pkg(war, sample, bucket, gps, avail,
+                                        team_games_played=_played(pid, year) if bucket in ("SP", "RP") else None)
+            return (adjusted if adjusted is not None else pace), "injured - projected from games he can still play"
 
         cy_h = conn.execute("SELECT MAX(year) FROM mlb_batting_stats").fetchone()[0]
         if cy_h is not None:
@@ -255,6 +268,7 @@ def get_all_war_paces(league_dir=None, conn=None):
                 "SELECT s.player_id, SUM(s.g) AS g, SUM(s.war) AS war "
                 "FROM mlb_batting_stats s JOIN players p ON p.player_id = s.player_id "
                 "WHERE s.year=? AND s.split_id=1 AND s.war IS NOT NULL "
+                "  AND COALESCE(p.role,0) NOT IN (11,12,13) "
                 "  AND s.team_id = COALESCE(NULLIF(p.parent_team_id, 0), p.team_id) "
                 "GROUP BY s.player_id HAVING SUM(s.g) >= ?",
                 (cy_h, MIN_PACE_SAMPLE_G),
@@ -286,7 +300,9 @@ def get_all_war_paces(league_dir=None, conn=None):
             ).fetchall()
             for r in rows:
                 bucket = "RP" if role_map.get(r["player_id"]) in (12, 13) else "SP"
-                pace = _war_pace_pkg(float(r["war"]), float(r["ip"]), bucket, games_per_season=gps)
+                team_games = _played(r["player_id"], cy_p)
+                pace = _war_pace_pkg(float(r["war"]), float(r["ip"]), bucket, games_per_season=gps,
+                                     team_games_played=team_games)
                 if pace is None:
                     continue
                 pace, _note = _adj(r["player_id"], float(r["war"]), float(r["ip"]), bucket, pace, cy_p)
@@ -295,6 +311,7 @@ def get_all_war_paces(league_dir=None, conn=None):
                     "war_to_date": round(float(r["war"]), 2), "sample": r["ip"], "sample_unit": "IP",
                     "pace_war": pace, "is_historic": pace >= HISTORIC_PACE_WAR,
                     "games_per_season": gps, "year": cy_p,
+                    "team_games_played": team_games,
                     "pace_confidence": _pace_confidence_pkg(float(r["ip"]), MIN_PACE_SAMPLE_IP),
                     **_tier_fields(pace),
                 }

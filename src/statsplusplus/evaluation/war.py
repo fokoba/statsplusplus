@@ -162,12 +162,15 @@ def war_pace(
     sample_to_date: float,
     bucket: str,
     games_per_season: int = 162,
+    team_games_played: Optional[float] = None,
 ) -> Optional[float]:
     """Prorate a player's current-season WAR to a full-season pace.
 
     Pure function — sample_to_date is games played (hitters) or innings
-    pitched (pitchers, use bucket in ("SP","RP") to select the right
-    full-season target). Returns None if sample_to_date <= 0.
+    pitched (pitchers). With team_games_played, pitcher pace preserves his
+    actual usage: WAR / team games * schedule length. Fixed IP targets are
+    only a fallback when schedule progress is unavailable. Returns None if
+    sample_to_date <= 0.
 
     Validated (2026-09-30) against two real PPL hitters mid-flagged by the
     user as "on pace for 9.4/9.2 WAR": war_to_date/games_played prorated
@@ -179,6 +182,9 @@ def war_pace(
         return None
     is_pitcher = bucket in ("SP", "RP")
     if is_pitcher:
+        if team_games_played is not None and team_games_played > 0:
+            remaining = max(0.0, games_per_season - team_games_played)
+            return round(war_to_date + war_to_date / team_games_played * remaining, 2)
         scale = games_per_season / 162.0
         full_target = (FULL_SEASON_RP_IP_162 if bucket == "RP" else FULL_SEASON_SP_IP_162) * scale
         return round((war_to_date / sample_to_date) * full_target, 2)
@@ -191,6 +197,7 @@ def injury_adjusted_pace(
     bucket: str,
     games_per_season: int,
     games_available: float,
+    team_games_played: Optional[float] = None,
 ) -> Optional[float]:
     """Season-total WAR for a player who will miss some or all of the rest of the
     schedule: WAR already banked plus his per-game (hitters) or per-IP (pitchers)
@@ -204,6 +211,8 @@ def injury_adjusted_pace(
         return None
     games_available = max(0.0, float(games_available))
     if bucket in ("SP", "RP"):
+        if team_games_played is not None and team_games_played > 0:
+            return round(war_to_date + war_to_date / team_games_played * games_available, 2)
         scale = games_per_season / 162.0
         full_target = (FULL_SEASON_RP_IP_162 if bucket == "RP" else FULL_SEASON_SP_IP_162) * scale
         ip_left = full_target * games_available / max(1, games_per_season)

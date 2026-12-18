@@ -774,6 +774,26 @@ def api_player_percentile_history(pid):
 # ── Draft picks ──
 
 
+@api_bp.route("/api/draft-osa-ranks", methods=["POST"])
+def api_draft_osa_ranks():
+    """Refresh rank metadata by player ID without re-evaluating uploaded scouting."""
+    from custom_upload import osa_ranks_for_players
+    from web_league_context import get_db
+    body = request.get_json(silent=True) or {}
+    ids = body.get('player_ids')
+    if not isinstance(ids, list) or len(ids) > 5000 or any(
+            isinstance(pid, bool) or not str(pid).isdigit() or int(pid) <= 0 for pid in ids):
+        return jsonify({'error': 'Provide up to 5000 valid player IDs.'}), 400
+    ids = list(dict.fromkeys(int(pid) for pid in ids))
+    if not ids:
+        return jsonify({'ranks': {}})
+    rows = get_db().execute('SELECT player_id,name FROM players WHERE player_id IN (' +
+                            ','.join('?' for _ in ids) + ')', ids).fetchall()
+    names = {r[0]: r[1] for r in rows}
+    players = [{'pid': pid, 'name': names.get(pid, '')} for pid in ids]
+    return jsonify({'ranks': osa_ranks_for_players(players, _get_cfg().league_dir)})
+
+
 @api_bp.route("/api/draft-picks")
 def api_draft_picks():
     """Fetch current draft picks from StatsPlus API."""
@@ -786,7 +806,9 @@ def api_draft_picks():
         if slug and (cookie or token):
             client.configure(slug, cookie, token)
         raw = client.get_draft()
+        team_abbr = cfg.team_abbr_map
         picks = [{"pid": d["ID"], "name": d["Player Name"], "team": d["Team"],
+                  "team_abbr": team_abbr.get(int(d["Team ID"])),
                   "tid": d["Team ID"], "pos": d["Position"], "age": d["Age"],
                   "round": d["Round"], "pick": d["Pick In Round"],
                   "overall": d["Overall"], "college": d["College"],

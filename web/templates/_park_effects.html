@@ -1,0 +1,4 @@
+{% macro home_park_cell(p) -%}
+{% set effects = p.park_effects %}
+<td class="home-park-effect {{ effects['class'] if effects else '' }}" data-sort-value="{{ effects.hr_pct if effects and effects.hr_pct is not none else '' }}" title="{{ effects.tooltip if effects else 'Home park factors unavailable' }}">{{ effects.label if effects else '—' }}</td>
+{%- endmacro %}

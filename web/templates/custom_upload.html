@@ -1,10 +1,11 @@
 {% extends "base.html" %}
 {% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='draft_defensive_paths.css') }}">
 
 <div class="page-header">
   <h1>Custom Upload</h1>
   <div style="color:var(--text-dim); font-size:13px; margin-top:4px">
-    Evaluate any OOTP "All Columns" roster CSV export — completely standalone, no StatsPlus data involved.
+    Roster CSV evaluation with ratings, valuations, and draft-status information.
   </div>
 </div>
 
@@ -59,9 +60,13 @@
 {% if results is not none %}
 <div class="panel">
   <h2>Results <span id="cu-count" style="color:var(--text-dim); font-weight:400; font-size:13px">({{ results|length }} players{% if under_24_only %}, age 24 or under{% endif %})</span></h2>
+  {% include '_personality_policy.html' %}
   {% if results %}
-  <div style="margin-bottom:8px; display:flex; align-items:center; gap:12px">
-    <label style="font-size:13px">
+  <div class="cu-filters">
+    <label class="cu-view-toggle"><input type="checkbox" id="cu-draft-view" onchange="cuSetDraftView()"> Use Draft View</label>
+    <label id="cu-draft-personality-control" hidden title="Same as the league draft board: highlight positive personalities or high work ethic/intelligence, and dim personality/development concerns. Concerns take priority over positive traits."><input type="checkbox" id="cu-draft-personality" onchange="cuFilterResults()"> Highlight Personality</label>
+    <label style="font-size:13px" title="Same concern policy as the draft: confirmed/inferred negative personality, low work ethic or low intelligence. Unknown types and isolated leadership/loyalty/ambition traits remain eligible."><input type="checkbox" id="cu-clean-filter" onchange="cuFilterResults()"> Exclude personality/development flags</label>
+    <label id="cu-position-control" style="font-size:13px">
       Position:
       <select id="cu-pos-filter" onchange="cuFilterResults()">
         <option value="">All</option>
@@ -70,6 +75,17 @@
         {% endfor %}
       </select>
     </label>
+    {% if custom_paths_enabled %}
+    <label style="font-size:13px">
+      Defensive path:
+      <select id="cu-path-filter" onchange="cuFilterResults()">
+        <option value="">All</option>
+        <option value="C">C path</option>
+        <option value="SS">SS path</option>
+        <option value="CF">CF path</option>
+      </select>
+    </label>
+    {% endif %}
     <label style="font-size:13px">
       Team:
       <select id="cu-team-filter" onchange="cuFilterResults()">
@@ -115,7 +131,7 @@
       <input type="checkbox" id="cu-pospers-filter" onchange="cuFilterResults()">
       Show positive personalities
     </label>
-    <label style="font-size:13px" title="Bolds players with a high Work Ethic, Baseball IQ, or Adaptability.">
+    <label style="font-size:13px" title="Bolds players with a high Work Ethic, Baseball IQ, or Adaptability. Separate from personality type.">
       <input type="checkbox" id="cu-devgood-filter" onchange="cuFilterResults()">
       Show good development
     </label>
@@ -137,8 +153,36 @@
     </label>
     <button class="btn btn-sm" onclick="exportTableCSV('custom-upload-table', 'custom_upload_results.csv')">⬇ CSV</button>
   </div>
+  <div id="cu-draft-positions" class="cu-draft-positions" role="group" aria-label="Draft position" hidden>
+    {% for value, label in [('', 'All'), ('hit', 'Hitters'), ('pit', 'Pitchers'), ('C', 'C'), ('1B', '1B'), ('2B', '2B'), ('3B', '3B'), ('SS', 'SS'), ('LF/RF', 'LF/RF'), ('CF', 'CF'), ('SP', 'SP'), ('RP', 'RP')] %}
+    <button type="button" class="draft-pos-btn" data-pos="{{ value }}" aria-pressed="false" onclick="cuSetDraftPosition(this.dataset.pos)">{{ label }}</button>
+    {% endfor %}
+  </div>
+  {% if custom_paths_enabled %}
+  <div id="cu-draft-path-options" class="cu-path-guide" hidden>
+    <strong id="cu-draft-path-label"></strong>
+    <label class="draft-path-toggle"><input type="checkbox" id="cu-path-long-shots" onchange="cuFilterResults()"> Include longer shots</label>
+    <label class="draft-path-toggle"><input type="checkbox" id="cu-path-older" onchange="cuFilterResults()"> Include older candidates</label>
+    <span id="cu-draft-path-target"></span>
+    Includes training candidates from every listed position, including pitchers. Value Round stays based on the full upload.
+  </div>
+  {% endif %}
+  <div class="cu-draft-tools" data-draft-scope="{{ custom_draft_scope }}">
+    <label for="cu-drafted-filter">Drafted players:</label>
+    <select id="cu-drafted-filter" onchange="cuDraftModeChanged()">
+      <option value="dim" selected>Dim drafted</option>
+      <option value="hide">Hide drafted</option>
+      <option value="show">Show all</option>
+    </select>
+    <span id="cu-draft-status" role="status" aria-live="polite">Checking draft picks…</span>
+    <button type="button" class="btn btn-sm" id="cu-refresh-draft" onclick="cuRefreshDraftPicks()">Refresh draft status</button>
+  </div>
+  {% if custom_paths_enabled %}
+  <p class="cu-path-guide">C / SS / CF tags use the draft board’s training-path rules and your uploaded ratings. Hover a tag for tools and remaining development needs. Older trainees are untagged by default; players meeting the target now remain tagged. Paths do not change FV or surplus.</p>
+  {% endif %}
   {% endif %}
   {% if results %}
+  <div class="cu-results-scroll">
   <table id="custom-upload-table">
     <thead>
       <tr>
@@ -178,9 +222,9 @@
     </thead>
     <tbody>
       {% for p in results %}
-      <tr class="cu-row" data-pid="{{ p.pid }}" data-pos="{{ p.bucket }}" data-org="{{ p.org }}" data-type="{{ 'pitcher' if p.is_pitcher else 'hitter' }}" data-r5="{{ 'yes' if p.rule5_eligible else 'no' }}" data-fa="{{ 'yes' if p.is_free_agent else 'no' }}" data-waivers="{{ 'yes' if p.on_waivers else 'no' }}" data-platoon="{{ p.platoon_strong_side or '' }}" data-ptype="{{ p.personality_class }}" data-dev-good="{{ '1' if p.dev_good else '' }}" data-dev-bad="{{ '1' if p.dev_bad else '' }}" data-spec="{{ p.specialist_label }}" data-acc="{{ p.acc or '' }}">
+      <tr class="cu-row{% if p.unsignable %} cu-unsignable{% endif %}" data-unsignable="{{ 'yes' if p.unsignable else 'no' }}" data-pid="{{ p.pid }}" data-paths="{{ p.defensive_path_tags|default([])|join(' ') }}" data-pos="{{ p.bucket }}" data-org="{{ p.org }}" data-type="{{ 'pitcher' if p.is_pitcher else 'hitter' }}" data-r5="{{ 'yes' if p.rule5_eligible else 'no' }}" data-fa="{{ 'yes' if p.is_free_agent else 'no' }}" data-waivers="{{ 'yes' if p.on_waivers else 'no' }}" data-platoon="{{ p.platoon_strong_side or '' }}" data-ptype="{{ p.personality_class }}" data-selection-concern="{{ '1' if p.personality_filter_concern else '0' }}" data-dev-good="{{ '1' if p.dev_good else '' }}" data-dev-bad="{{ '1' if p.dev_bad else '' }}" data-spec="{{ p.specialist_label }}" data-acc="{{ p.acc or '' }}">
         <td><input type="checkbox" class="cu-checkbox" data-pid="{{ p.pid }}"></td>
-        <td class="left cu-name">{{ p.name }}</td>
+        <td class="left cu-name" data-sort-value="{{ p.name }}"><span class="cu-player-label"><span class="cu-player-name">{{ p.name }}</span>{% for pos in p.defensive_path_tags|default([]) %}<span class="cu-path-badge" tabindex="0" title="{{ p.defensive_paths[pos].explanation }}{% if p.defensive_paths[pos].flags %} {{ p.defensive_paths[pos].flags|join('; ') }}{% endif %}">{{ pos }} path</span>{% endfor %}<span class="cu-draft-badge" hidden></span>{% if p.unsignable %}<span class="cu-unsignable-badge" title="OOTP lists an impossible signing demand. This player is always red and dimmed, regardless of positive traits.">Unsignable</span>{% endif %}</span></td>
         <td>{{ p.bucket }}</td>
         <td class="left">{{ p.org_abbr or p.org }}</td>
         <td>{{ p.age }}</td>
@@ -203,7 +247,7 @@
         <td class="{{ 'pos' if p.next_year_surplus and p.next_year_surplus > 0 else 'neg' if p.next_year_surplus and p.next_year_surplus < 0 else '' }}">{{ '$' + (p.next_year_surplus / money_divisor)|round(1)|string + money_unit if p.next_year_surplus is not none else '-' }}</td>
         <td class="{{ 'pos' if p.three_year_surplus and p.three_year_surplus > 0 else 'neg' if p.three_year_surplus and p.three_year_surplus < 0 else '' }}">{{ '$' + (p.three_year_surplus / money_divisor)|round(1)|string + money_unit if p.three_year_surplus is not none else '-' }}</td>
         <td class="{{ 'pos' if p.peak_surplus and p.peak_surplus > 0 else 'neg' if p.peak_surplus and p.peak_surplus < 0 else '' }}" title="{{ 'Age ' + p.peak_age|string if p.peak_age is not none else '' }}">{{ '$' + (p.peak_surplus / money_divisor)|round(1)|string + money_unit if p.peak_surplus is not none else '-' }}</td>
-        <td><span class="ptype-{{ p.personality_class }}">{{ p.personality_type }}</span></td>
+        <td><span class="ptype-{{ p.personality_class }}" title="{{ p.personality_evidence|default('') }}">{{ p.personality_type }}</span></td>
         <td class="left pers-notes">
           {%- if p.buffs %}<span class="buff">{{ p.buffs|join(", ") }}</span>{% endif -%}
           {%- if p.buffs and p.concerns %}<br>{% endif -%}
@@ -220,12 +264,16 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
+  <p id="cu-empty-filters" class="text-dim" hidden>No players match these filters. Try Show all under Drafted players or clear another filter.</p>
+  <p id="cu-draft-view-note" class="cu-path-guide" hidden>Draft View uses the draft board’s column layout with this upload’s scouting values. Value Round uses the full uploaded pool. Falsone comparison and DEV history show — because a single upload does not supply those calculations. Frozen draft-day snapshots are not included.</p>
   {% else %}
   <div style="color:var(--text-dim); font-size:13px; padding:12px 0">No players matched (try unchecking "Show 24 and under only" if you expected results).</div>
   {% endif %}
 </div>
 <script>
 function cuFilterResults() {
+  if (typeof cuEnsureDraftView === 'function') cuEnsureDraftView();
   var pos = document.getElementById('cu-pos-filter').value;
   var org = document.getElementById('cu-team-filter').value;
   var type = document.getElementById('cu-type-filter').value;
@@ -235,8 +283,12 @@ function cuFilterResults() {
   var vsRightOnly = document.getElementById('cu-vsright-filter').checked;
   var vsLeftOnly = document.getElementById('cu-vsleft-filter').checked;
   var dimNegPers = document.getElementById('cu-negpers-filter').checked;
+  var cleanOnly = document.getElementById('cu-clean-filter').checked;
   var dimLowAcc = document.getElementById('cu-lowacc-filter').checked;
   var specFilter = document.getElementById('cu-spec-filter').value;
+  var pathFilter = document.getElementById('cu-path-filter');
+  var path = pathFilter ? pathFilter.value : '';
+  var draftMode = document.getElementById('cu-drafted-filter').value;
   var rows = document.querySelectorAll('#custom-upload-table tbody tr');
   var shown = 0;
   rows.forEach(function(tr) {
@@ -249,37 +301,79 @@ function cuFilterResults() {
       && (!waiversOnly || tr.dataset.waivers === 'yes')
       && (!vsRightOnly || platoon === 'vs RHP' || platoon === 'vs RHB')
       && (!vsLeftOnly || platoon === 'vs LHP' || platoon === 'vs LHB')
-      && (!specFilter || tr.dataset.spec === specFilter);
+      && (!specFilter || tr.dataset.spec === specFilter)
+      && (!path || (document.getElementById('cu-draft-view').checked && typeof cuMatchesDraftPath === 'function'
+        ? cuMatchesDraftPath(tr.dataset.pid, path) : (tr.dataset.paths || '').split(' ').includes(path)))
+      && (draftMode !== 'hide' || tr.dataset.drafted !== 'yes')
+      && (!cleanOnly || tr.dataset.selectionConcern !== '1');
     tr.style.display = match ? '' : 'none';
     if (match) shown++;
     tr.classList.toggle('cu-lowacc-dim', dimLowAcc && tr.dataset.acc !== 'VH' && tr.dataset.acc !== 'H');
+    tr.classList.toggle('cu-drafted-dim', draftMode === 'dim' && tr.dataset.drafted === 'yes');
+    tr.classList.toggle('cu-unsignable', tr.dataset.unsignable === 'yes');
   });
   applyPersDevFilters('#custom-upload-table tbody tr', {
     negId: 'cu-negpers-filter', posId: 'cu-pospers-filter',
     devGoodId: 'cu-devgood-filter', devBadId: 'cu-devbad-filter',
   });
+  if (typeof cuApplyDraftStyling === 'function') cuApplyDraftStyling();
   var parts = [];
   if (pos) parts.push(pos);
   if (org) parts.push(org);
   if (type) parts.push(type + 's');
+  if (cleanOnly) parts.push('no personality/development flags');
   if (r5Only) parts.push('Rule 5 eligible');
   if (faOnly) parts.push('Free Agents');
   if (waiversOnly) parts.push('Waivers');
   if (vsRightOnly) parts.push('vs RHP/RHB');
   if (vsLeftOnly) parts.push('vs LHP/LHB');
   if (specFilter) parts.push(specFilter + 's');
+  if (path) parts.push(path + ' path');
+  if (draftMode === 'hide') parts.push('drafted hidden');
   if (dimNegPers) parts.push('negative personalities dimmed');
   if (dimLowAcc) parts.push('below High confidence dimmed');
   var countEl = document.getElementById('cu-count');
   if (countEl) countEl.textContent = '(' + shown + ' shown' + (parts.length ? ' — ' + parts.join(', ') : '') + ')';
+  document.getElementById('cu-empty-filters').hidden = shown !== 0;
 }
 </script>
 
 <style>
-.cu-row.cu-marked .cu-name { color: var(--text-dim); text-decoration: line-through; }
+.cu-filters, .cu-draft-tools { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-bottom:12px; }
+.cu-draft-positions:not([hidden]) { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 12px; }
+.cu-draft-positions .draft-pos-btn:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.cu-view-toggle { font-size:13px; font-weight:600; }
+.cu-draft-tools, .cu-path-guide { font-size:12px; }
+#cu-draft-status, .cu-path-guide { color:var(--text-dim); }
+.cu-path-guide { line-height:1.6; margin:8px 0 12px; }
+.cu-results-scroll { overflow-x:auto; }
+#custom-upload-table.cu-draft-view { width:auto; }
+#custom-upload-table.cu-draft-view th, #custom-upload-table.cu-draft-view td { padding:3px 8px; }
+#custom-upload-table.cu-draft-view .pers-notes { min-width:190px; line-height:1.6; }
+#custom-upload-table.cu-draft-view .pers-notes .buff,
+#custom-upload-table.cu-draft-view .pers-notes .concern { display:block; white-space:normal; }
+#custom-upload-table.cu-draft-view .sched-badge:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.cu-name { min-width:220px; max-width:340px; white-space:normal; }
+.cu-player-label { display:inline-flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.cu-path-badge, .cu-draft-badge { font-size:11px; padding:1px 4px; border:1px solid var(--border); border-radius:3px; color:var(--text-dim); white-space:nowrap; }
+.cu-path-badge { cursor:help; }
+.cu-path-badge:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.cu-row.cu-marked .cu-player-name { color: var(--text-dim); text-decoration: line-through; }
 .cu-row.cu-marked td { opacity: 0.5; }
-.cu-row.cu-lowacc-dim { opacity: 0.4; }
+.cu-row.cu-lowacc-dim, .cu-row.cu-drafted-dim { opacity: 0.4; }
+/* Like the main draft board, signing impossibility wins over positive makeup. */
+.cu-row.cu-unsignable { opacity:0.45; background:rgba(244,67,54,0.10); }
+.cu-row.cu-unsignable td, .cu-row.cu-unsignable td * { color:var(--red, #ef5350) !important; }
+.cu-unsignable-badge { font-size:11px; white-space:nowrap; }
 </style>
+
+{% if results %}
+<script id="cu-player-data" type="application/json">{{ results|tojson }}</script>
+<script src="{{ url_for('static', filename='draft_defensive_paths.js') }}" defer></script>
+<script src="{{ url_for('static', filename='draft_board_columns.js') }}" defer></script>
+<script src="{{ url_for('static', filename='custom_upload_view.js') }}" defer></script>
+<script src="{{ url_for('static', filename='custom_upload_draft.js') }}" defer></script>
+{% endif %}
 
 <script>
 /* ── Custom Upload: mark-as-tracked checkboxes, persisted per-player in localStorage ── */

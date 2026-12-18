@@ -20,6 +20,18 @@ function initSort(table) {
   });
 }
 
+// Draft rounds repeat each year; compare the year before the overall pick.
+// Missing history stays last in either direction rather than becoming pick 0.
+function compareDraftCells(cellA, cellB, dir) {
+  for (const key of ['draftYear', 'draftOverall']) {
+    const a = Number(cellA.dataset[key]), b = Number(cellB.dataset[key]);
+    const knownA = Number.isFinite(a) && a > 0, knownB = Number.isFinite(b) && b > 0;
+    if (knownA !== knownB) return knownA ? -1 : 1;
+    if (knownA && a !== b) return (a - b) * dir;
+  }
+  return 0;
+}
+
 function sortTable(th) {
   const table = th.closest("table");
   const tbody = table.querySelector("tbody");
@@ -34,6 +46,7 @@ function sortTable(th) {
 
   rows.sort((a, b) => {
     const cellA = a.children[idx], cellB = b.children[idx];
+    if (type === "draft") return compareDraftCells(cellA, cellB, dir);
     if (type === "num") {
       const va = parseFloat(cellA.dataset.sortValue ?? cellA.textContent.replace(/[$M,k]/gi, "")) || 0;
       const vb = parseFloat(cellB.dataset.sortValue ?? cellB.textContent.replace(/[$M,k]/gi, "")) || 0;

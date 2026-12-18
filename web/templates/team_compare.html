@@ -1,5 +1,7 @@
 {% extends "base.html" %}
+{% from "_position_eligibility.html" import eligibility_badges %}
 {% block content %}
+{% if active_league_slug == "ppl" %}<p class="eligibility-note text-dim">Groups retain valuation roles. Fielding badges show alternate eligibility; <a href="/position-finder">Position Finder scans all roles, including pitcher conversions →</a>.</p>{% endif %}
 
 <div class="page-header">
   <h1>Team Compare</h1>
@@ -51,7 +53,7 @@
         <td><input type="checkbox" class="scout-checkbox" data-pid="{{ p.pid }}" data-page="team_compare"></td>
         <td class="left">
           {% if p.is_mine %}<span class="scout-mine-tag">{{ p.roster_tag }}</span>{% elif p.is_theirs %}<span class="scout-theirs-tag">{{ p.roster_tag }}</span>{% endif %}
-          <a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a>
+          <a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a> {% if p.position_eligibility %}{{ eligibility_badges(p.position_eligibility) }}{% endif %}
         </td>
         <td>{{ p.age if p.age is not none else '-' }}</td>
         <td><span class="ovr-color" data-g="{{ p.composite_score }}">{{ p.composite_score if p.composite_score is not none else '-' }}</span></td>

@@ -10,6 +10,8 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/static/assets/favicon-32.png">
   <link rel="apple-touch-icon" href="/static/assets/apple-touch-icon.png">
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/position_eligibility.css">
+  <script src="/static/position_eligibility.js"></script>
   <script src="/static/sort.js" defer></script>
 </head>
 <body>
@@ -49,6 +51,7 @@
         <a href="/front-office">Front Office</a>
         <a href="/trade-center">Trade Center</a>
         <a href="/international">International</a>
+        {% if active_league_slug == 'ppl' %}<a href="/position-finder">Positions</a>{% endif %}
         <a href="/settings">Settings</a>
         <div class="nav-search">
           <input id="player-search" type="text" placeholder="Search players…" autocomplete="off" aria-label="Search players">
@@ -391,6 +394,10 @@
           if (R.spd) h += '<span class="pp-tool"><span class="pp-dim">Spd</span> ' + R.spd + '</span>';
         }
         h += '</div>';
+      }
+      if (d.position_eligibility) {
+        var eligibilityHtml=PositionEligibility.badges(d.position_eligibility);
+        if(eligibilityHtml)h+='<div class="pp-ratings"><span class="pp-dim">Fielding fit</span> '+eligibilityHtml+'</div>';
       }
       if (d.stats) {
         h += '<div class="pp-stats">';

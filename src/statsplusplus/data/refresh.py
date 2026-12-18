@@ -261,6 +261,9 @@ def _snapshot_ratings_history(conn, ratings, snapshot_date):
         "pot_fst", "pot_snk", "pot_crv", "pot_sld", "pot_chg", "pot_splt", "pot_cutt",
         "pot_cir_chg", "pot_scr", "pot_frk", "pot_kncrv", "pot_knbl",
         "babip", "hra", "pbabip", "pot_babip", "pot_hra", "pot_pbabip", "prone",
+        "c", "ss", "second_b", "third_b", "first_b", "lf", "cf", "rf",
+        "pot_c", "pot_ss", "pot_second_b", "pot_third_b", "pot_first_b", "pot_lf", "pot_cf", "pot_rf",
+        "ofa", "ifa", "c_arm", "c_blk", "c_frm", "ifr", "ofr", "ife", "ofe", "tdp", "gb",
     )
     _API_KEYS = (
         "ID", None, "Ovr", "Pot",
@@ -272,6 +275,9 @@ def _snapshot_ratings_history(conn, ratings, snapshot_date):
         "PotFst", "PotSnk", "PotCrv", "PotSld", "PotChg", "PotSplt", "PotCutt",
         "PotCirChg", "PotScr", "PotFrk", "PotKncrv", "PotKnbl",
         "BABIP", "HRA", "PBABIP", "PotBABIP", "PotHRA", "PotPBABIP", "Prone",
+        "C", "SS", "2B", "3B", "1B", "LF", "CF", "RF",
+        "PotC", "PotSS", "Pot2B", "Pot3B", "Pot1B", "PotLF", "PotCF", "PotRF",
+        "OFA", "IFA", "CArm", "CBlk", "CFrm", "IFR", "OFR", "IFE", "OFE", "TDP", "GB",
     )
 
     def row(r):
@@ -1090,20 +1096,26 @@ def _refresh_league_body(conn, year, game_date, full, _time, league_dir):
         # Find non-MLB leagues (level > 1) that are active in our league structure
         primary_lid = None
         milb_lids = []
-        for lg in lgdata.get("leagues", []):
-            if lg.get("primary_league"):
-                primary_lid = lg["league_id"]
-            elif lg.get("level", 0) in (2, 3, 4, 5, 6) and lg.get("parent_league_id") == primary_lid:
-                milb_lids.append(lg["league_id"])
+        # Resolve the primary first: /lgdata does not guarantee parent-first order.
+        leagues = lgdata.get("leagues", [])
+        primary_lid = next((lg["league_id"] for lg in leagues if lg.get("primary_league")), None)
+        milb_lids = [lg["league_id"] for lg in leagues
+                     if primary_lid is not None and lg.get("level", 0) in (2, 3, 4, 5, 6)
+                     and lg.get("parent_league_id") == primary_lid]
+        if primary_lid is not None and not milb_lids:
+            log.warning("No affiliates discovered for primary league %s; retaining stored membership", primary_lid)
+        conn.executemany("INSERT OR IGNORE INTO affiliate_leagues (league_id) VALUES (?)",
+                         [(int(lid),) for lid in milb_lids])
 
         # Store league hierarchy in settings for downstream use
         settings_path = league_dir / "config" / "league_settings.json"
         if settings_path.exists():
             s = json.loads(settings_path.read_text())
-            s["minor_leagues"] = [{"lid": lg["league_id"], "name": lg["name"], "level": lg["level"]}
-                                  for lg in lgdata.get("leagues", [])
-                                  if lg["league_id"] in milb_lids]
-            s["primary_league_id"] = primary_lid
+            if milb_lids:
+                s["minor_leagues"] = [{"lid": lg["league_id"], "name": lg["name"], "level": lg["level"]}
+                                      for lg in leagues if lg["league_id"] in milb_lids]
+            if primary_lid is not None:
+                s["primary_league_id"] = primary_lid
 
             if primary_lid is not None:
                 conn.execute(
@@ -1127,7 +1139,7 @@ def _refresh_league_body(conn, year, game_date, full, _time, league_dir):
                     }
             s["milb_league_map"] = league_map
 
-            settings_path.write_text(json.dumps(s, indent=2) + "\n")
+            _write_json(settings_path, s)
 
         if milb_lids:
             total_bat = total_pit = 0
@@ -1604,20 +1616,30 @@ def _refresh_stat_percentiles(year):
 
 
 def _stored_game_date() -> str:
-    """Return the game date recorded in the active league's state.json, or ''."""
+    """Return the last completed pipeline date; retain legacy-state compatibility."""
     try:
         state_path = get_league_dir() / "config" / "state.json"
         if state_path.exists():
-            return str(json.loads(state_path.read_text()).get("game_date", "") or "")
+            state = json.loads(state_path.read_text())
+            return str(state.get("refreshed_game_date", state.get("game_date", "")) or "")
     except (json.JSONDecodeError, OSError):
         pass
     return ""
+
+
+def mark_refresh_complete(game_date):
+    """Only a successful full model run may satisfy the normal date gate."""
+    state_path = get_league_dir() / "config" / "state.json"
+    existing = json.loads(state_path.read_text()) if state_path.exists() else {}
+    existing["refreshed_game_date"] = game_date
+    _write_json(state_path, existing)
 
 
 def update_state(game_date, year):
     league_dir = get_league_dir()
     state_path = league_dir / "config" / "state.json"
     existing = json.loads(state_path.read_text()) if state_path.exists() else {}
+    existing["refreshed_game_date"] = ""
     # Merge onto existing state rather than rebuilding from scratch — this
     # file also holds per-league values this function doesn't own (e.g.
     # statsplus_cookie), which a full overwrite would silently discard.
@@ -1644,7 +1666,7 @@ def _run_calibrate():
     if result.returncode != 0:
         msg = result.stderr.strip().splitlines()
         last = msg[-1] if msg else "unknown error"
-        log.warning("calibrate failed (using defaults): %s", last)
+        raise RuntimeError(f"calibrate failed: {last}")
     else:
         log.info("  calibrate complete")
 
@@ -1662,7 +1684,8 @@ def _run_evaluation_engine():
         elapsed = _time.monotonic() - t0
         log.info(f"  evaluation engine complete ({elapsed:.1f}s)")
     except Exception as e:
-        log.warning("evaluation engine failed (scores will be NULL): %s", e)
+        log.exception("evaluation engine failed; refresh remains incomplete: %s", e)
+        raise
 
 
 def _run_fv_calc():
@@ -1760,9 +1783,11 @@ def main():
                 _run_calibrate()
                 _run_evaluation_engine()
                 _run_fv_calc()
+                mark_refresh_complete(game_date)
                 log.info("=== Pipeline complete ===")
             else:
-                log.info("=== Pipeline complete (--no-fv: skipped eval/calibrate/fv) ===")
+                # A data-only pull must not suppress the next full model refresh.
+                log.info("=== Data pull complete (--no-fv: model refresh still pending) ===")
         finally:
             release_refresh_lock(lock_dir)
 

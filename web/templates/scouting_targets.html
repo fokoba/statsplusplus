@@ -1,0 +1,43 @@
+{% extends 'base.html' %}
+{% block content %}
+<p><a href="/league">← League</a></p>
+<h1>Scouting Targets</h1>
+<p>Fresh reports to request first, ordered by projected surplus across every organization.</p>
+<div class="panel">
+  <p style="margin-top:0"><strong>All matching prospects · $10,000+ surplus · all FV grades · Average/Low/Very Low/unreported accuracy</strong></p>
+  <p class="text-dim" style="font-size:12px">Matches Player Development’s Show All, Include FV under 40, and Low Confidence settings, with under-$10k players excluded. Same prospect age limit: 25. Accuracy is separate from development risk. A fresh report can raise or lower FV and surplus; current surplus sets priority, not the probability of an upgrade.</p>
+  <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:16px 0">
+    <label>Organization <select id="scout-org"><option value="">All {{ data.organizations|length }} organizations</option>{% for org in data.organizations %}<option value="{{ org.tid }}"{% if selected_team==org.tid|string %} selected{% endif %}>{{ org.name }} ({{ org.count }})</option>{% endfor %}</select></label>
+    <label>Player <input id="scout-search" type="text" placeholder="Find a player" maxlength="120"></label>
+    <label><input id="scout-hide-requested" type="checkbox"> Hide requested</label>
+    <label title="Hide international-complex players (Intl level). International-born players on minor-league rosters stay visible."><input id="scout-hide-international" type="checkbox" checked> Hide international players</label>
+    <button class="btn btn-sm" id="scout-copy" type="button">Copy visible names</button>
+  </div>
+  <p id="scout-status" role="status" aria-live="polite">{{ data.players|length }} targets</p>
+  <p class="text-dim" style="font-size:12px">Valuations as of {{ data.eval_date or 'not available' }}. Check “Requested” after asking for a report in OOTP. Checks are saved in this browser for this valuation date and league; they do not submit requests to the game. “Snapshot” is the ratings export date, not the date the scout last saw the player.</p>
+  <div style="overflow-x:auto">
+  <table id="scouting-target-table">
+    <thead><tr><th>Requested</th><th data-sort="num">#</th><th class="left" data-sort="str">Player</th><th data-sort="str">Org</th><th data-sort="str">Pos</th><th data-sort="num">Age</th><th data-sort="str">Level</th><th data-sort="num">OVR</th><th data-sort="num">POT</th><th data-sort="num">FV</th><th data-sort="str">Accuracy</th><th data-sort="num" title="Stored projected surplus; ranked on unrounded dollars">Surplus</th><th data-sort="str">Risk</th><th data-sort="str">Snapshot</th></tr></thead>
+    <tbody>
+    {% for p in data.players %}
+      <tr data-pid="{{ p.pid }}" data-org="{{ p.org_id }}" data-name="{{ p.name }}" data-international="{{ 'true' if p.level == 'Intl' else 'false' }}">
+        <td><input class="scout-requested" type="checkbox" data-pid="{{ p.pid }}" aria-label="Report requested for {{ p.name }}"></td>
+        <td>{{ p.rank }}</td><td class="left"><a class="player-link" href="/player/{{ p.pid }}" target="_blank" rel="noopener">{{ p.name }}</a></td>
+        <td title="{{ p.organization }}"><a class="team-link" href="/team/{{ p.org_id }}">{{ p.org }}</a></td>
+        <td>{{ p.position }}</td><td>{{ p.age }}</td><td title="{{ p.affiliate or '' }}">{{ p.level }}</td>
+        <td><span class="ovr-color" data-g="{{ p.composite_score }}">{{ p.composite_score if p.composite_score is not none else '—' }}</span></td>
+        <td><span class="ovr-color" data-g="{{ p.potential }}">{{ p.potential if p.potential is not none else '—' }}</span></td>
+        <td data-sort-value="{{ p.fv }}">{{ p.fv_str or p.fv }}</td>
+        <td title="{{ p.accuracy_label }}">{{ p.acc or 'Unreported' }}</td>
+        <td data-sort-value="{{ p.surplus }}" title="${{ '{:,.0f}'.format(p.surplus) }}">{{ p.surplus|money }}</td>
+        <td>{{ p.risk or '—' }}</td><td>{{ p.snapshot_date or '—' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p id="scout-empty"{% if data.players %} hidden{% endif %}>No matching targets. All organizations are included, even those with no targets.</p>
+  </div>
+</div>
+<script src="{{ url_for('static',filename='scouting_targets.js') }}"></script>
+<script>initScoutingTargets({{ league_key|tojson }},{{ data.eval_date|tojson }});</script>
+{% endblock %}

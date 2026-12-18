@@ -1,469 +1,410 @@
-"""Projected end-of-season WAR — league-wide, empirically-calibrated.
+"""Current-season WAR: banked production plus workload-aware remaining WAR.
 
-Answers: given a player's observed performance this season (however much of
-it has been played) plus their real season-by-season track record, what does
-their FULL SEASON end up looking like — baseline, ceiling (top ~10% outcome),
-and floor (bottom ~10% outcome) — and how does that compare in dollars to
-what they're actually being paid this year?
-
-This is a *separate* metric from the site's existing multi-year forward
-surplus/market_value (contract_value.py) — it does not touch that
-calculation. It only projects the CURRENT season's outcome from CURRENT
-observed performance, for in-season trade-value comparisons.
-
-Baseline: reuses the site's existing recency-weighted stat-history
-projector (statsplusplus.evaluation.war.stat_peak_war) — a 4-year window
-[3,3,2,1] weighted average, with the current (partial) season's weight
-scaled by how much of the season has been played. Same function already
-powering contract_value()'s player-value calc, so a player's baseline here
-is consistent with their surplus/market-value elsewhere on the site.
-
-Floor/ceiling: NOT a guessed multiplier. Backtested against every completed
-player-season in this league's own database: for each such season, take the
-same [3,3,2,1] weighted projection built ONLY from seasons before it, and
-compare to what that player actually did. Bucket the resulting errors by
-hitter/pitcher and by projected-WAR tier, and use the 10th/90th percentile
-of the real error distribution as the floor/ceiling offset. Requires ~20+
-historical seasons in a bucket to be used at all; falls back to a wider
-neighboring tier, or is omitted (baseline still shown) if the league simply
-doesn't have enough history yet.
-
-Players are excluded outright (not just flagged) if either:
-  - this season's own sample (AB for hitters, IP for pitchers) is still too
-    small to mean anything, or
-  - they have no qualifying prior season on record at all (true rookies) —
-    there's nothing to backtest a floor/ceiling from.
+Only current MLB active/IL players receive a forecast. Team banked WAR includes
+all contributors, including traded/optioned players, credited to the club where
+it was earned. Ordinary pitcher batting never removes a starter from the list.
+Planning bands use rate-prediction errors from completed historical seasons;
+they are not validated team-level percentile intervals.
 """
+from __future__ import annotations
 
-import os
-import sys
+import math
+import sqlite3
 from collections import defaultdict
 
-BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(BASE, "scripts"))
 from web_league_context import (get_db, get_cfg, team_abbr_map, team_names_map,
                                  mlb_team_ids, money_divisor as _money_divisor)
 
-# Mirrors statsplusplus.evaluation.war._STAT_WEIGHTS exactly (kept as a
-# local copy rather than importing a private name) — recency-weighted
-# 4-year window, most-recent year's weight scaled by season completion.
-_STAT_WEIGHTS = [3.0, 3.0, 2.0, 1.0]
-
-# Hard minimum THIS season's sample to be included in the table at all.
-# Below this, a player's current-season signal is close to pure noise.
-_MIN_CURRENT_AB = 20
-_MIN_CURRENT_IP = 8.0
-
-# Minimum prior-season sample to count as a real "track record" — both for
-# a live player's most recent prior season, and for a historical season
-# used as backtest input.
-_MIN_PRIOR_AB = 100
-_MIN_PRIOR_IP = 15.0
-
-# Tier edges bucket players by their weighted-history baseline WAR before
-# looking up an empirical floor/ceiling offset — a 0.5-WAR bench bat and a
-# 6-WAR star do not have the same realistic spread in raw WAR terms.
-_HITTER_TIER_EDGES = [0.5, 1.5, 3.0, 5.0]     # -> 5 tiers
-_PITCHER_TIER_EDGES = [0.0, 1.0, 2.5, 4.0]    # -> 5 tiers
-
-# Minimum sample of historical player-seasons in a (group, tier) bucket
-# before its empirical p10/p90 is trusted.
 _MIN_BACKTEST_N = 20
-
-# Sanity clamp only — guards against a pathological tier lookup, not meant
-# to bind in normal use (real league WAR in this DB runs roughly -3 to +15).
-_WAR_CLAMP = (-5.0, 20.0)
-
-
-def _weighted_war(seasons):
-    """seasons: most-recent-first list of {"war","season_pct","incomplete"}.
-    Identical formula to war.py's private _weighted_war — duplicated here
-    (not imported) so this module stays self-contained; keep in sync if
-    that weighting scheme ever changes."""
-    if not seasons:
-        return None
-    weights = list(_STAT_WEIGHTS[:len(seasons)])
-    weights[0] = weights[0] * float(seasons[0].get("season_pct", 1.0))
-    eff = [float(s["war"]) / (0.5 if s.get("incomplete") else 1.0)
-           for s in seasons[:len(weights)]]
-    total = sum(weights)
-    if total == 0:
-        return 0.0
-    return sum(w * e for w, e in zip(weights, eff)) / total
-
-
-def _load_full_history(conn):
-    """Every player-year WAR total in the DB (all years), with AB/IP —
-    used both for the historical backtest and to read a live player's
-    current-season sample size and most recent prior season."""
-    bat_rows = conn.execute(
-        """SELECT player_id, year, SUM(war) as war, SUM(ab) as ab,
-                  MAX(stint) as max_stint, COUNT(team_id) as team_count
-           FROM mlb_batting_stats WHERE split_id=1
-           GROUP BY player_id, year"""
-    ).fetchall()
-    pit_rows = conn.execute(
-        """SELECT player_id, year,
-                  SUM((war + COALESCE(ra9war, war)) / 2.0) as war,
-                  SUM(ip) as ip, SUM(gs) as gs,
-                  MAX(stint) as max_stint, COUNT(team_id) as team_count
-           FROM mlb_pitching_stats WHERE split_id=1
-           GROUP BY player_id, year"""
-    ).fetchall()
-
-    bat = defaultdict(list)
-    for r in bat_rows:
-        bat[r["player_id"]].append({
-            "year": r["year"], "war": r["war"] or 0.0, "ab": r["ab"] or 0,
-            "incomplete": (r["max_stint"] == 1 and r["team_count"] == 1),
-        })
-    pit = defaultdict(list)
-    for r in pit_rows:
-        pit[r["player_id"]].append({
-            "year": r["year"], "war": r["war"] or 0.0, "ip": r["ip"] or 0.0,
-            "gs": r["gs"] or 0,
-            "incomplete": (r["max_stint"] == 1 and r["team_count"] == 1),
-        })
-    for d in (bat, pit):
-        for pid in d:
-            d[pid].sort(key=lambda x: x["year"], reverse=True)
-    return bat, pit
+_MIN_BACKTEST_YEAR = 1948
+_UNITS = {"hitter": 600.0, "SP": 200.0, "RP": 65.0}
+_STABILIZERS = {"hitter": 400.0, "SP": 200.0, "RP": 60.0}
+_EDGES = {"hitter": [0.5, 1.5, 3.0, 5.0], "SP": [0, 1, 2.5, 4], "RP": [0, .5, 1, 2]}
+_POS = {2: "C", 3: "1B", 4: "2B", 5: "3B", 6: "SS", 7: "LF", 8: "CF", 9: "RF"}
 
 
 def _tier(war, edges):
-    for i, e in enumerate(edges):
-        if war < e:
-            return i
-    return len(edges)
+    return next((i for i, edge in enumerate(edges) if war < edge), len(edges))
 
 
-def _build_empirical_spread(bat_all, pit_all):
-    """Backtest every completed player-season in this league's history:
-    project it from ONLY the seasons before it (same weighting as the live
-    baseline), compare to what actually happened. Returns
-    {(group, tier): {"p10", "p90", "n"}} — additive WAR offsets to apply to
-    a live baseline in that same tier."""
-    resid = defaultdict(list)
-    for group, hist, min_prior, key, edges in (
-        ("hitter", bat_all, _MIN_PRIOR_AB, "ab", _HITTER_TIER_EDGES),
-        ("pitcher", pit_all, _MIN_PRIOR_IP, "ip", _PITCHER_TIER_EDGES),
-    ):
-        for pid, seasons in hist.items():
-            for i, s in enumerate(seasons):
-                prior = seasons[i + 1:i + 5]
-                if not prior or prior[0].get(key, 0) < min_prior:
+def _prior_rate(seasons, group, year, tool_rate=None):
+    """WAR per PA/IP, using only earlier years; old workload is not future workload."""
+    work = value = 0.0
+    for s in seasons:
+        gap = year - s["year"]
+        weight = {1: 3, 2: 2, 3: 1}.get(gap, 0)
+        if weight and s["sample"] > 0:
+            work += weight * s["sample"]
+            value += weight * s["war"]
+    historical = value / work if work else None
+    if tool_rate is None:
+        return historical
+    confidence = min(.75, (work / 3) / (work / 3 + _STABILIZERS[group])) if work else 0
+    return tool_rate * (1 - confidence) + (historical or 0) * confidence
+
+
+def _forecast_rate(prior_rate, war, sample, group):
+    confidence = sample / (sample + _STABILIZERS[group]) if sample > 0 else 0.0
+    observed = war / sample if sample > 0 else prior_rate
+    return prior_rate * (1 - confidence) + observed * confidence, confidence
+
+
+def _load_stats(conn):
+    """Aggregate traded stints once; retain club totals independently of current rosters."""
+    histories = {"hitter": defaultdict(list), "pitcher": defaultdict(list)}
+    club = {"hitter": {}, "pitcher": {}}
+    for kind, table, sample in (("hitter", "mlb_batting_stats", "pa"),
+                                ("pitcher", "mlb_pitching_stats", "ip")):
+        extra = ",SUM(ab) ab,SUM(g) g,SUM(gs) gs" if kind == "hitter" else ",0 ab,SUM(g) g,SUM(gs) gs"
+        rows = conn.execute(f"SELECT player_id,year,team_id,SUM(war) war,SUM({sample}) sample {extra} "
+                            f"FROM {table} WHERE split_id=1 GROUP BY player_id,year,team_id")
+        annual = {}
+        for row in rows:
+            r = {k: (v if v is not None else 0) for k, v in dict(row).items()}
+            club[kind][(r["player_id"], r["year"], r["team_id"])] = r
+            a = annual.setdefault((r["player_id"], r["year"]),
+                                  {"year": r["year"], "war": 0.0, "sample": 0.0, "ab": 0, "g": 0, "gs": 0})
+            for k in ("war", "sample", "ab", "g", "gs"):
+                a[k] += r[k]
+        for (pid, _), s in annual.items():
+            s["group"] = ("SP" if s["gs"] >= max(1, s["g"] * .5) else "RP") if kind == "pitcher" else "hitter"
+            histories[kind][pid].append(s)
+        for seasons in histories[kind].values():
+            seasons.sort(key=lambda s: s["year"], reverse=True)
+    return histories, club
+
+
+def _build_empirical_spread(histories, current_year):
+    """Completed-season rate errors, normalized to a reference workload.
+
+    No current-year outcomes or future seasons enter any historical prediction.
+    Only substantial target samples contribute; reduced remaining workload
+    shrinks the resulting planning band to zero at season end.
+    """
+    errors = defaultdict(list)
+    for kind, players in histories.items():
+        for seasons in players.values():
+            for s in seasons:
+                if not _MIN_BACKTEST_YEAR <= s["year"] < current_year:
                     continue
-                pred = _weighted_war([dict(p, season_pct=1.0) for p in prior])
-                if pred is None:
+                group = s["group"]
+                minimum = 100 if kind == "hitter" else (50 if group == "SP" else 15)
+                if s["sample"] < minimum:
                     continue
-                tier = _tier(pred, edges)
-                resid[(group, tier)].append(s["war"] - pred)
-
+                rate = _prior_rate(seasons, group, s["year"])
+                if rate is None:
+                    continue
+                unit = _UNITS[group]
+                error = (s["war"] - rate * s["sample"]) / math.sqrt(s["sample"] / unit)
+                errors[(group, _tier(rate * unit, _EDGES[group]))].append(error)
     spread = {}
-    for k, vals in resid.items():
-        if len(vals) < _MIN_BACKTEST_N:
+    for key, values in errors.items():
+        if len(values) < _MIN_BACKTEST_N:
             continue
-        vals = sorted(vals)
-        n = len(vals)
-        spread[k] = {
-            "p10": vals[max(0, int(n * 0.10))],
-            "p90": vals[min(n - 1, int(n * 0.90))],
-            "n": n,
-        }
+        values.sort()
+        n = len(values)
+        spread[key] = {"p10": min(0, values[int((n - 1) * .10)]),
+                       "p90": max(0, values[int((n - 1) * .90)]), "n": n}
     return spread
 
 
 def _spread_for(spread, group, tier):
-    """Look up (group, tier); widen outward one tier at a time if that
-    exact bucket doesn't have enough historical seasons yet."""
-    for alt in (tier, tier - 1, tier + 1, tier - 2, tier + 2):
+    for alt in (tier, tier - 1, tier + 1, tier - 2, tier + 2, tier - 3, tier + 3):
         if (group, alt) in spread:
             return spread[(group, alt)]
     return None
 
 
-def _season_pct(conn, game_date, games_per_season=162):
-    """Fraction of the current season played so far, by games-played count
-    (mirrors statsplusplus.evaluation.war.load_stat_history's own formula —
-    duplicated rather than imported since that function bundles it with the
-    AB-gated history load this module deliberately avoids for current-year
-    rows; see the note in get_projected_war)."""
-    game_year = int(game_date[:4])
-    game_month = int(game_date[5:7])
-    if game_month >= 11:
-        return 1.0
-    row = conn.execute(
-        """SELECT MAX(cnt) FROM (
-            SELECT t, COUNT(*) as cnt FROM (
-                SELECT home_team AS t FROM games WHERE date LIKE ? AND played=1 AND game_type=0
-                UNION ALL
-                SELECT away_team FROM games WHERE date LIKE ? AND played=1 AND game_type=0)
-            GROUP BY t)""",
-        (f"{game_year}%", f"{game_year}%"),
-    ).fetchone()
-    return min((row[0] or 0) / float(games_per_season), 1.0) if row and row[0] else 0.0
+def _planning_bounds(baseline, remaining_work, group, spread):
+    scale = math.sqrt(max(0, remaining_work) / _UNITS[group])
+    # Explicit heuristic fallback only when completed history is insufficient.
+    fallback = 1.5 if group != "RP" else .7
+    return (baseline + (spread["p10"] if spread else -fallback) * scale,
+            baseline + (spread["p90"] if spread else fallback) * scale)
 
 
-def _confidence_label(season_pct):
-    if season_pct < 0.25:
+def _games_played(conn, year, game_date, tids, gps):
+    result = dict(conn.execute(
+        "SELECT t,COUNT(*) FROM (SELECT home_team t FROM games WHERE played=1 AND game_type=0 "
+        "AND date LIKE ? AND date<=? UNION ALL SELECT away_team FROM games WHERE played=1 "
+        "AND game_type=0 AND date LIKE ? AND date<=?) GROUP BY t",
+        (f"{year}%", game_date, f"{year}%", game_date)))
+    try:
+        for r in conn.execute("SELECT team_id,w,l,t FROM standings"):
+            result.setdefault(r["team_id"], (r["w"] or 0) + (r["l"] or 0) + (r["t"] or 0))
+    except sqlite3.OperationalError:
+        pass
+    return {tid: min(max(result.get(tid, 0), 0), gps) for tid in tids}
+
+
+def _available_games(player, remaining):
+    if not (player.get("is_on_dl") or player.get("is_on_dl60")):
+        return remaining
+    days = max(player.get("injury_left") or 0, player.get("injury_dl_left") or 0)
+    return max(0.0, remaining - days) if 0 < days < 1000 else 0.0
+
+
+def _active_roster_rows(conn, tids):
+    qs = ",".join("?" for _ in tids)
+    return [dict(r) for r in conn.execute(
+        f"SELECT p.*,r.composite_score,r.tool_only_score FROM players p "
+        f"LEFT JOIN latest_ratings r USING(player_id) WHERE p.team_id IN ({qs}) "
+        "AND p.retired=0 AND COALESCE(p.free_agent,0)=0 AND p.level='1' "
+        "AND COALESCE(p.designated_for_assignment,0)=0 "
+        "AND (p.is_active=1 OR p.is_on_dl=1 OR p.is_on_dl60=1)", list(tids))]
+
+
+def _confidence_label(current_weight, prior_sample, remaining):
+    if remaining <= 0:
+        return "Final"
+    if prior_sample <= 0 and current_weight <= 0:
+        return "Ratings-led"
+    if current_weight < .1:
         return "Early"
-    if season_pct < 0.6:
-        return "Developing"
-    return "Established"
+    return "Established" if current_weight >= .6 else "Developing" if current_weight >= .25 else "Early"
+
+
+def _salary_map(conn, year):
+    from statsplusplus.data.retained_salary import get_retention_map
+    from statsplusplus.data.minor_pay import exact_current_salary
+    retention = get_retention_map(conn)
+    uploaded = {}
+    try:
+        uploaded = {r["player_id"]: r["amount"] for r in conn.execute(
+            "SELECT player_id,amount FROM salary_estimates WHERE year=?", (year,))}
+    except sqlite3.OperationalError:
+        pass
+    result = {}
+    for row in conn.execute("SELECT * FROM contracts"):
+        r = dict(row)
+        raw = r.get(f"salary_{min(r.get('current_year') or 0,14)}") or 0
+        salary = exact_current_salary(raw, uploaded.get(r["player_id"]))
+        result[r["player_id"]] = salary * (1 - retention.get(r["player_id"], 0))
+    return result
+
+
+def _remaining_workloads(players, histories, club, year, games, gps, league_dir, has_dh):
+    """Use PHA's saved plan; infer other teams' workloads from current usage."""
+    workloads = {}
+    by_team = defaultdict(list)
+    for p in players:
+        by_team[p["team_id"]].append(p)
+    plan = {}
+    if league_dir.name.lower() == "ppl":
+        from war_projection_queries import SEED, YEAR, load_overrides
+        if year == YEAR:
+            overrides = load_overrides(league_dir)
+            plan = {pid: (spec, overrides.get(str(pid), {})) for pid, spec in SEED.items()}
+    for tid, roster in by_team.items():
+        gp = games[tid]
+        remaining = max(0, gps - gp)
+        if tid == 6 and plan:
+            for p in roster:
+                pid = p["player_id"]
+                if pid not in plan:
+                    continue
+                spec, override = plan[pid]
+                _, position, amount, _ = spec
+                available = _available_games(p, remaining)
+                if position in ("SP", "RP"):
+                    work = float(override.get("ip", amount)) * available / gps
+                else:
+                    ab = float(override.get("ab", amount))
+                    seasons = histories["hitter"].get(pid, [])
+                    pa = sum(s["sample"] for s in seasons if year - 3 <= s["year"] <= year)
+                    hist_ab = sum(s["ab"] for s in seasons if year - 3 <= s["year"] <= year)
+                    ratio = min(1.5, max(1.0, pa / hist_ab)) if hist_ab else 1.1
+                    work = ab * ratio * available / gps
+                workloads[pid] = (work, "Saved role plan", available)
+        for kind in ("hitter", "pitcher"):
+            pool = [p for p in roster if (p["role"] in (11,12,13)) == (kind == "pitcher")]
+            pool = [p for p in pool if p["player_id"] not in workloads]
+            if not pool:
+                continue
+            observed_team = sum(s["sample"] for (_, y, t), s in club[kind].items() if y == year and t == tid)
+            if kind == "hitter":
+                # Remove ordinary pitcher batting from the hitter opportunity budget.
+                pitcher_ids = {pid for pid, ss in histories["pitcher"].items()
+                               if any(s["year"] == year and s["sample"] > 0 for s in ss)}
+                observed_team -= sum(s["sample"] for (pid,y,t),s in club[kind].items()
+                                     if y==year and t==tid and pid in pitcher_ids)
+            per_game = observed_team / gp if gp else (9 if kind == "pitcher" else 37)
+            per_game = min(10.5 if kind == "pitcher" else 44, max(7 if kind == "pitcher" else 25, per_game))
+            budget = per_game * remaining
+            # Expanded PHA rosters must not get an entire second team's
+            # workload on top of the existing saved plan.
+            if tid == 6 and plan:
+                budget = max(0, budget - sum(workloads[p["player_id"]][0] for p in roster
+                    if p["player_id"] in workloads and
+                    (p["role"] in (11,12,13)) == (kind == "pitcher")))
+            weights = []
+            for p in pool:
+                pid = p["player_id"]
+                cur = club[kind].get((pid,year,tid), {})
+                all_cur = next((s for s in histories[kind].get(pid,[]) if s["year"]==year), {})
+                prior = next((s for s in histories[kind].get(pid,[]) if s["year"]<year), {})
+                # All-club current usage helps newly traded players. No-sample
+                # callups get a modest reserve share, never a full old workload.
+                weight = cur.get("sample") or all_cur.get("sample") or max(2, prior.get("sample",0) * .10 * max(gp/gps,.1))
+                weights.append(weight)
+            total = sum(weights) or 1
+            for p, weight in zip(pool, weights):
+                available = _available_games(p, remaining)
+                # Lost IL opportunities go to the available active players.
+                availability = available / remaining if remaining else 0
+                workloads[p["player_id"]] = (budget * weight / total * availability, "Inferred current usage", available)
+            lost = budget - sum(workloads[p["player_id"]][0] for p in pool)
+            healthy = [p for p in pool if _available_games(p, remaining) == remaining]
+            denom = sum(weights[pool.index(p)] for p in healthy) or 1
+            for p in healthy:
+                pid = p["player_id"]; work, source, available = workloads[pid]
+                workloads[pid] = (work + lost * weights[pool.index(p)] / denom, source, available)
+    return workloads
 
 
 def get_projected_war(team_id=None):
-    """League-wide projected end-of-season WAR, empirically calibrated.
+    from statsplusplus.evaluation.war import peak_war_from_score
+    from statsplusplus.evaluation.constants import load_model_weights
+    from statsplusplus.config.league_config import dollars_per_war, games_per_season
+    import queries
 
-    Args:
-        team_id: if given, restricts the returned `players` list to that
-            team (the backtest itself always uses the full league).
-
-    Returns:
-        {
-          "players": [ {pid, name, team_id, team_abbr, bucket, group, age,
-              season_pct, confidence, current_war, current_sample,
-              prior_war, prior_year, baseline_war, floor_war, ceiling_war,
-              baseline_value, floor_value, ceiling_value, salary,
-              surplus, observed_dpw, spread_n}, ... ]
-              sorted by surplus descending,
-          "dollars_per_war": int,
-          "money_divisor": int,
-          "n_excluded_small_sample": int,
-          "n_excluded_no_track_record": int,
-          "backtest_buckets": [ {group, tier, n, p10, p90}, ... ],
-        }
-    """
-    import queries as _q
-    from contract_value import contract_value as _cv
-    from statsplusplus.evaluation.war import load_stat_history
-    from statsplusplus.config.league_config import dollars_per_war as _dpw_fn
-    from statsplusplus.config.league_config import games_per_season as _gps_fn
-
-    conn = get_db()
-    league_dir = get_cfg().league_dir
-    state = _q.get_state()
-    game_date = state["game_date"]
-    game_year = int(game_date[:4])
-    _gps = _gps_fn(league_dir)
-
-    # NOTE: deliberately NOT using statsplusplus.evaluation.war.stat_peak_war
-    # here. That function reads from load_stat_history()'s in-memory dicts,
-    # which silently DROP a player's current-season row entirely below a
-    # 130-AB (hitters) reporting threshold — a filter that makes sense for a
-    # *completed* season but means, for most of a season, most hitters would
-    # get no current-season signal at all in their baseline (the whole point
-    # of this feature). Baseline is computed directly below from the
-    # ungated full history instead, using the same [3,3,2,1] weighting
-    # scheme and the same real season-completion fraction.
-    season_pct = _season_pct(conn, game_date, games_per_season=_gps)
-    # Still used to feed contract_value() (its OWN separate stat_war calc,
-    # for the existing multi-year surplus/market_value figures) — not for
-    # this module's own baseline, computed independently above.
-    cv_hist = load_stat_history(conn, game_date, games_per_season=_gps)
-
-    bat_all, pit_all = _load_full_history(conn)
-    spread = _build_empirical_spread(bat_all, pit_all)
-
-    dpw = _dpw_fn(league_dir)
-    mtd = _money_divisor()
-
-    tids = mlb_team_ids()
+    conn, cfg = get_db(), get_cfg()
+    state = queries.get_state(); game_date = state["game_date"]; year = int(game_date[:4])
+    tids = mlb_team_ids(); gps = games_per_season(cfg.league_dir)
     if not tids:
-        return {"players": [], "dollars_per_war": dpw, "money_divisor": mtd,
-                "n_excluded_small_sample": 0, "n_excluded_no_track_record": 0,
-                "backtest_buckets": []}
-
-    qs = ",".join("?" * len(tids))
-    rows = conn.execute(
-        f"""SELECT p.player_id, p.name, p.team_id FROM players p
-            JOIN contracts c ON c.player_id = p.player_id
-            WHERE p.level='1' AND p.team_id IN ({qs}) AND c.is_major=1""",
-        list(tids),
-    ).fetchall()
-
-    names = team_names_map()
-    abbrs = team_abbr_map()
-
-    n_small_sample = 0
-    n_no_track_record = 0
+        return {"players": [], "team_banked": {}, "dollars_per_war": 0, "money_divisor": _money_divisor(),
+                "backtest_buckets": [], "n_excluded_small_sample": 0, "n_excluded_no_track_record": 0}
+    histories, club = _load_stats(conn)
+    games = _games_played(conn, year, game_date, tids, gps)
+    spread = _build_empirical_spread(histories, year)
+    roster = _active_roster_rows(conn, tids)
+    has_dh = cfg.has_dh
+    workloads = _remaining_workloads(roster, histories, club, year, games, gps, cfg.league_dir, has_dh)
+    salaries = _salary_map(conn, year)
+    weights = load_model_weights(cfg.league_dir)
+    names, abbrs = team_names_map(), team_abbr_map(); dpw = dollars_per_war(cfg.league_dir)
+    team_banked = defaultdict(float)
+    contributors = defaultdict(set)
+    for kind in club:
+        for (pid,y,tid), s in club[kind].items():
+            if y==year and tid in tids:
+                team_banked[tid] += s["war"]
+                contributors[tid].add(pid)
     players_out = []
-
-    for r in rows:
-        pid, name, tid = r["player_id"], r["name"], r["team_id"]
+    for p in roster:
+        pid, tid = p["player_id"], p["team_id"]
         if team_id and tid != team_id:
-            # Still need the row processed for exclusion accounting only
-            # when scoped — skip entirely for a scoped view for speed.
             continue
-
-        cv = _cv(pid, _conn=conn, _hist=cv_hist, league_dir=league_dir)
-        if not cv or not cv.get("breakdown"):
-            continue
-        bucket = cv.get("bucket")
-        age = cv.get("age")
-        is_pitcher = bucket in ("SP", "RP")
-        group = "pitcher" if is_pitcher else "hitter"
-
-        # Two-way players (real batting AND pitching sample this season) are
-        # excluded for now — their combined-role value isn't something this
-        # metric's per-group empirical backtest models correctly yet, and
-        # `bucket` alone (their primary defensive/role slot) would silently
-        # throw away half their production either way.
-        cur_bat_row = next((s for s in bat_all.get(pid, []) if s["year"] == game_year), None)
-        cur_pit_row = next((s for s in pit_all.get(pid, []) if s["year"] == game_year), None)
-        is_two_way = bool(cur_bat_row and cur_bat_row.get("ab", 0) >= _MIN_CURRENT_AB
-                          and cur_pit_row and cur_pit_row.get("ip", 0) >= _MIN_CURRENT_IP)
-        if is_two_way:
-            continue
-
-        my_h = pit_all.get(pid, []) if is_pitcher else bat_all.get(pid, [])
-        cur_row = cur_pit_row if is_pitcher else cur_bat_row
-        sample_key = "ip" if is_pitcher else "ab"
-        min_current = _MIN_CURRENT_IP if is_pitcher else _MIN_CURRENT_AB
-        cur_sample = cur_row.get(sample_key, 0) if cur_row else 0
-        if not cur_row or cur_sample < min_current:
-            n_small_sample += 1
-            continue
-
-        prior_seasons = [s for s in my_h if s["year"] < game_year]
-        min_prior = _MIN_PRIOR_IP if is_pitcher else _MIN_PRIOR_AB
-        if not prior_seasons or prior_seasons[0].get(sample_key, 0) < min_prior:
-            n_no_track_record += 1
-            continue
-        prior_full = prior_seasons[0]
-
-        # Baseline: [3,3,2,1]-weighted current + up to 3 prior seasons, with
-        # the current season's weight scaled by how much of it has been
-        # played (my_h[0] is the current year since cur_row was confirmed
-        # present above and my_h is sorted most-recent-first).
-        window = [dict(s, season_pct=(season_pct if s["year"] == game_year else 1.0))
-                  for s in my_h[:4]]
-        baseline = _weighted_war(window)
-        if baseline is None:
-            n_no_track_record += 1
-            continue
-
-        edges = _PITCHER_TIER_EDGES if is_pitcher else _HITTER_TIER_EDGES
-        tier = _tier(baseline, edges)
-        sp = _spread_for(spread, group, tier)
-        if sp:
-            floor_war = baseline + sp["p10"]
-            ceil_war = baseline + sp["p90"]
-            spread_n = sp["n"]
-        else:
-            # No historical bucket large enough yet — fall back to a
-            # conservative flat +/-40% band rather than showing nothing.
-            floor_war = baseline * 0.6
-            ceil_war = baseline * 1.4
-            spread_n = 0
-        floor_war = max(_WAR_CLAMP[0], min(floor_war, baseline))
-        ceil_war = min(_WAR_CLAMP[1], max(ceil_war, baseline))
-
-        bd0 = cv["breakdown"][0]
-        salary = bd0.get("salary_full") or 0
-
-        baseline_value = baseline * dpw
-        floor_value = floor_war * dpw
-        ceil_value = ceil_war * dpw
-        surplus = baseline_value - salary
-        observed_dpw = (salary / baseline) if baseline > 0 else None
-
+        pitcher = p["role"] in (11,12,13)
+        kind = "pitcher" if pitcher else "hitter"
+        group = "SP" if p["role"] == 11 else "RP" if pitcher else "hitter"
+        bucket = group if pitcher else _POS.get(p["pos"], "DH")
+        seasons = histories[kind].get(pid, [])
+        current = next((s for s in seasons if s["year"]==year), {})
+        cur_war, sample = current.get("war",0), current.get("sample",0)
+        prior = [s for s in seasons if s["year"]<year]
+        score = p.get("tool_only_score") or p.get("composite_score")
+        tool = peak_war_from_score(score, bucket, weights) / _UNITS[group] if score is not None else 0.0
+        rate = _prior_rate(seasons, group, year, tool)
+        rate, confidence = _forecast_rate(rate, cur_war, sample, group)
+        work, workload_source, available = workloads.get(pid, (0.0, "No remaining assignment", 0))
+        future = rate * work
+        # Include pitcher batting as a separate component, not a two-way veto.
+        other_kind = "hitter" if pitcher else "pitcher"
+        other_current = next((s for s in histories[other_kind].get(pid, []) if s["year"] == year), {})
+        secondary_current = other_current.get("war", 0)
+        secondary_future = 0.0
+        if pitcher and (not has_dh or other_current.get("sample", 0) >= 20):
+            bat_seasons = histories["hitter"].get(pid, [])
+            bat_cur = next((s for s in bat_seasons if s["year"]==year), {})
+            secondary_current = bat_cur.get("war",0)
+            recent_bat = [s for s in bat_seasons if year-3 <= s["year"] <= year]
+            recent_pit = [s for s in seasons if year-3 <= s["year"] <= year]
+            bat_sample = sum(s["sample"] for s in recent_bat)
+            pit_sample = sum(s["sample"] for s in recent_pit)
+            batting_ratio = bat_sample / pit_sample if pit_sample else (.35 if group=="SP" else .05)
+            bat_rate = _prior_rate(bat_seasons,"hitter",year,0.0)
+            bat_rate, _ = _forecast_rate(bat_rate,secondary_current,bat_cur.get("sample",0),"hitter")
+            secondary_future = bat_rate * work * batting_ratio
+        banked = cur_war + secondary_current
+        future += secondary_future
+        baseline = banked + future
+        tier = _tier(rate * _UNITS[group], _EDGES[group])
+        empirical = _spread_for(spread,group,tier)
+        floor, ceiling = _planning_bounds(baseline, work, group, empirical)
+        # Secondary batting uncertainty is small but must not disappear.
+        if pitcher and secondary_future:
+            extra = .25 * math.sqrt(work / _UNITS[group])
+            floor -= extra; ceiling += extra
+        remaining = max(0,gps-games[tid])
+        prior_sample = sum(s["sample"] for s in prior if year-s["year"] <= 3)
+        status = "IL" if p.get("is_on_dl") or p.get("is_on_dl60") else "Active"
+        notes = "" if prior_sample else "No recent MLB track record; ratings-led prior."
+        if sample < (100 if not pitcher else 30):
+            notes += " Small current-season sample; strongly regressed."
+        if status == "IL":
+            notes += " IL availability is estimated from days remaining; unknown return dates receive no additional workload."
+        salary = salaries.get(pid,0)
+        team_current = club[kind].get((pid,year,tid),{}).get("war",0)
+        team_current += club[other_kind].get((pid,year,tid),{}).get("war",0)
+        value = baseline * dpw
         players_out.append({
-            "pid": pid, "name": name, "team_id": tid,
-            "team_abbr": abbrs.get(tid, "?"), "team_name": names.get(tid, f"Team {tid}"),
-            "bucket": bucket, "group": group, "age": age,
-            "season_pct": round(season_pct * 100, 1),
-            "confidence": _confidence_label(season_pct),
-            "current_war": round(cur_row["war"], 2),
-            "current_sample": round(cur_sample, 1),
-            "prior_war": round(prior_full["war"], 2),
-            "prior_year": prior_full["year"],
-            "baseline_war": round(baseline, 2),
-            "floor_war": round(floor_war, 2),
-            "ceiling_war": round(ceil_war, 2),
-            "baseline_value": round(baseline_value),
-            "floor_value": round(floor_value),
-            "ceiling_value": round(ceil_value),
-            "salary": round(salary),
-            "surplus": round(surplus),
-            "observed_dpw": round(observed_dpw) if observed_dpw is not None else None,
-            "spread_n": spread_n,
+            "pid":pid,"name":p["name"],"team_id":tid,"team_abbr":abbrs.get(tid,"?"),
+            "team_name":names.get(tid,f"Team {tid}"),"bucket":bucket,"group":"pitcher" if pitcher else "hitter",
+            "age":p["age"],"status":status,"notes":notes.strip(),
+            "season_pct":round(games[tid]/gps*100,1),"confidence":_confidence_label(confidence,prior_sample,remaining),
+            "current_war":round(banked,2),"team_current_war":team_current,
+            "current_sample":round(sample,1),"sample_unit":"IP" if pitcher else "PA",
+            "prior_war":round(prior[0]["war"],2) if prior else None,"prior_year":prior[0]["year"] if prior else None,
+            "remaining_workload":round(work,1),"workload_source":workload_source,
+            "available_games":round(available,1),"remaining_war":future,
+            "baseline_war":round(baseline,2),"floor_war":round(floor,2),"ceiling_war":round(ceiling,2),
+            "baseline_value":round(value),"floor_value":round(floor*dpw),"ceiling_value":round(ceiling*dpw),
+            "salary":round(salary),"surplus":round(value-salary),
+            "observed_dpw":round(salary/baseline) if baseline>0 else None,"spread_n":empirical["n"] if empirical else 0,
         })
-
-    players_out.sort(key=lambda p: -p["surplus"])
-
-    buckets_out = [
-        {"group": g, "tier": t, "n": v["n"], "p10": round(v["p10"], 2), "p90": round(v["p90"], 2)}
-        for (g, t), v in sorted(spread.items())
-    ]
-
-    return {
-        "players": players_out,
-        "dollars_per_war": dpw,
-        "money_divisor": mtd,
-        "n_excluded_small_sample": n_small_sample,
-        "n_excluded_no_track_record": n_no_track_record,
-        "backtest_buckets": buckets_out,
-    }
+    players_out.sort(key=lambda p:(-p["baseline_war"],p["name"]))
+    return {"players":players_out,"team_banked":dict(team_banked),
+            "team_contributors":{tid:len(ids) for tid,ids in contributors.items()},
+            "team_games":games,"games_per_season":gps,"game_date":game_date,
+            "dollars_per_war":dpw,"money_divisor":_money_divisor(),
+            "n_excluded_small_sample":0,"n_excluded_no_track_record":0,
+            "backtest_buckets":[dict(group=g,tier=t,**s) for (g,t),s in sorted(spread.items())],
+            "calibration":{"first_target_year":_MIN_BACKTEST_YEAR,"last_target_year":year-1,
+                           "method":"Completed-season rate-error planning bands; independent team aggregation, not validated team percentiles."}}
 
 
 def build_team_projection_table(pw_data, standings=None, names=None, abbrs=None):
-    """Roll the league-wide player projections up to one row per team.
-
-    Pure function over ``get_projected_war()``'s output so it can be tested
-    without a database. Team floor/ceiling combine the players' offsets from
-    baseline as independent errors (root-sum-of-squares) rather than summing
-    every player's 10th/90th percentile outcome, which would overstate the
-    spread: a whole roster does not hit its floor at once.
-
-    standings: optional {team_id: (w, l)}. Only players that made it into the
-    projection (enough current-season sample plus a prior season on record)
-    are counted, so ``n`` shows how much of each roster the totals cover.
-    """
-    import math
-    standings = standings or {}
-    names, abbrs = names or {}, abbrs or {}
+    """All WAR banked by each club plus its current roster's remaining forecast."""
+    standings, names, abbrs = standings or {}, names or {}, abbrs or {}
     agg = {}
-    for p in pw_data.get("players", []):
-        a = agg.setdefault(p["team_id"], {
-            "n": 0, "cur": 0.0, "base": 0.0, "dn": 0.0, "up": 0.0,
-            "val": 0.0, "sal": 0.0, "sur": 0.0})
-        a["n"] += 1
-        a["cur"] += p["current_war"]
-        a["base"] += p["baseline_war"]
-        a["dn"] += (p["baseline_war"] - p["floor_war"]) ** 2
-        a["up"] += (p["ceiling_war"] - p["baseline_war"]) ** 2
-        a["val"] += p["baseline_value"]
-        a["sal"] += p["salary"]
-        a["sur"] += p["surplus"]
-    out = []
-    for tid, a in agg.items():
-        w, l = standings.get(tid, (None, None))
-        gp = (w or 0) + (l or 0)
-        out.append({
-            "team_id": tid, "name": names.get(tid, f"Team {tid}"), "abbr": abbrs.get(tid, "?"),
-            "w": w, "l": l, "pct": round(w / gp, 3) if gp else None,
-            "n": a["n"], "current_war": round(a["cur"], 1),
-            "baseline_war": round(a["base"], 1),
-            "floor_war": round(a["base"] - math.sqrt(a["dn"]), 1),
-            "ceiling_war": round(a["base"] + math.sqrt(a["up"]), 1),
-            "baseline_value": round(a["val"]), "salary": round(a["sal"]),
-            "surplus": round(a["sur"]),
-            "observed_dpw": round(a["sal"] / a["base"]) if a["base"] > 0 else None,
-        })
-    out.sort(key=lambda r: -r["baseline_war"])
-    for i, r in enumerate(out):
-        r["rank"] = i + 1
+    for p in pw_data.get("players",[]):
+        a = agg.setdefault(p["team_id"],dict(n=0,cur=0.0,base=0.0,dn=0.0,up=0.0,val=0.0,sal=0.0,sur=0.0,remaining=0.0))
+        a["n"]+=1; a["cur"]+=p["current_war"];a["base"]+=p["baseline_war"]
+        a["remaining"]+=p.get("remaining_war",p["baseline_war"]-p["current_war"])
+        a["dn"]+=(p["baseline_war"]-p["floor_war"])**2
+        a["up"]+=(p["ceiling_war"]-p["baseline_war"])**2
+        a["val"]+=p["baseline_value"];a["sal"]+=p["salary"];a["sur"]+=p["surplus"]
+    out=[]
+    for tid,a in agg.items():
+        banked=pw_data.get("team_banked",{}).get(tid,a["cur"])
+        baseline=banked+a["remaining"] if "team_banked" in pw_data else a["base"]
+        value=baseline*pw_data["dollars_per_war"] if "dollars_per_war" in pw_data else a["val"]
+        w,l=standings.get(tid,(None,None));gp=(w or 0)+(l or 0)
+        out.append(dict(team_id=tid,name=names.get(tid,f"Team {tid}"),abbr=abbrs.get(tid,"?"),
+            w=w,l=l,pct=round(w/gp,3) if gp else None,n=a["n"],
+            contributors=pw_data.get("team_contributors",{}).get(tid,a["n"]),
+            current_war=round(banked,1),remaining_war=round(a["remaining"],1),baseline_war=round(baseline,1),
+            floor_war=round(baseline-math.sqrt(a["dn"]),1),ceiling_war=round(baseline+math.sqrt(a["up"]),1),
+            baseline_value=round(value),salary=round(a["sal"]),surplus=round(value-a["sal"]),
+            observed_dpw=round(a["sal"]/baseline) if baseline>0 else None))
+    out.sort(key=lambda r:-r["baseline_war"])
+    for i,r in enumerate(out,1):r["rank"]=i
     return out
 
 
 def get_team_projection_table(pw_data=None):
-    """Team rows for the Moneyball page (see build_team_projection_table)."""
-    pw_data = pw_data or get_projected_war()
-    conn = get_db()
-    try:
-        standings = {r["team_id"]: (r["w"], r["l"])
-                     for r in conn.execute("SELECT team_id, w, l FROM standings")}
-    except Exception:
-        standings = {}
-    return build_team_projection_table(pw_data, standings, team_names_map(), team_abbr_map())
+    data=pw_data if pw_data is not None else get_projected_war()
+    conn=get_db()
+    standings={r["team_id"]:(r["w"],r["l"]) for r in conn.execute("SELECT team_id,w,l FROM standings")}
+    return build_team_projection_table(data,standings,team_names_map(),team_abbr_map())

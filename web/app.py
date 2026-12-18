@@ -71,8 +71,12 @@ app.secret_key = _load_or_create_secret_key()
 # Register route blueprints
 from settings_routes import settings_bp
 from api_routes import api_bp
+from position_routes import position_bp
+from scouting_target_routes import scouting_targets_bp
 app.register_blueprint(settings_bp)
 app.register_blueprint(api_bp)
+app.register_blueprint(position_bp)
+app.register_blueprint(scouting_targets_bp)
 
 # Run DB schema migration on startup for all leagues (adds new columns if missing).
 # This is idempotent and fast (only ALTERs if columns are absent).
@@ -253,8 +257,17 @@ def _inject_globals():
             my_team_name = cfg.team_names_map.get(cfg.my_team_id, "My Team")
         except Exception:
             pass
+    rating_environment = None
+    if cfg.league_dir.name.lower() == 'ppl' and getattr(g, 'league_ready', False):
+        from statsplusplus.data.evaluation_engine import load_tool_weights
+        _rating_weights = load_tool_weights(cfg.league_dir)
+        if _rating_weights.get('batting_index_shares'):
+            rating_environment = {'year': cfg.year,
+                'shares': _rating_weights['batting_index_shares'],
+                'calibration_date': _rating_weights.get('calibration_date')}
     return {
         "statsplus_base": f"https://statsplus.net/{slug}",
+        "rating_environment": rating_environment,
         "all_teams": sorted(cfg.team_names_map.items(), key=lambda x: x[1]) if getattr(g, "league_ready", False) else [],
         "league_name": cfg.settings.get("league", "League"),
         "my_team_name": my_team_name,
@@ -466,6 +479,7 @@ def team_coaching(tid):
         return "Team not found", 404
     import coaching_queries as _cq
     data = _cq.get_org_coaching(tid)
+    staff_strength = _cq.get_staff_strength(tid)
     vs_tid = request.args.get("vs", type=int)
     vs_data = _cq.get_org_coaching(vs_tid) if vs_tid and vs_tid != tid else None
     role = request.args.get("role") or ""
@@ -476,8 +490,8 @@ def team_coaching(tid):
     signing_checklist = get_checklist(cfg.league_dir, tid)
     return render_template("coaching.html", tid=tid, team_name=name, data=data,
                            signing_checklist=signing_checklist,
+                           staff_strength=staff_strength,
                            chemistry=_cq.get_staff_chemistry(tid),
-                           league_chemistry=_cq.get_league_chemistry(),
                            compare_teams=compare_teams, vs_tid=vs_tid, vs_data=vs_data,
                            role=role, role_options=role_options, role_ranking=role_ranking,
                            breadcrumbs=[{"label": cfg.settings.get("league", "League"), "url": "/league"},
@@ -930,6 +944,7 @@ def custom_upload():
             try:
                 results = _cu.evaluate_csv(f.read(), league_dir=_get_cfg().league_dir)
                 results = [r for r in results if "error" not in r]
+                _cu.annotate_upload_draft_ranks(results, len(_get_cfg().mlb_team_ids), _get_cfg().league_dir)
                 if under_24_only:
                     results = [r for r in results if r.get("age") is not None and r["age"] <= 24]
                 results.sort(key=lambda r: -(r.get("fv") or 0))
@@ -940,6 +955,8 @@ def custom_upload():
 
     return render_template("custom_upload.html", results=results, error=error,
                            under_24_only=under_24_only,
+                           custom_draft_scope=f"{_get_cfg().league_dir.name}-{_get_cfg().year}",
+                           custom_paths_enabled=_get_cfg().league_dir.name.lower() == "ppl",
                            last_personality_upload=last_personality_upload,
                            breadcrumbs=[{"label": "Custom Upload", "url": "/custom-upload"}])
 

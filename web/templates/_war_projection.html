@@ -3,7 +3,7 @@
     <div class="war-proj-heading">
       <div>
         <h2>{{ war_projection.year }} WAR projections · Philadelphia</h2>
-        <p>Full-season plan for the agreed 25. AB, IP, and each hitter's vR share are editable; vL is the balance. Adjustments recalculate immediately. Save when the workload looks right.</p>
+        <p>Full-season plan for the current 25; roles reviewed June 25, 1956. AB, IP, and each hitter's vR share are editable estimates; vL is the balance. Hover over a role for responsibilities. Adjustments recalculate immediately. Save when the workload looks right.</p>
       </div>
       <div class="war-proj-actions">
         <button type="button" id="war-proj-defaults">Restore suggested workload</button>
@@ -38,13 +38,13 @@
           <th title="New floor: observed WAR plus the rest-of-season projection minus the remaining-season uncertainty, which narrows as games are played (heuristic)">New floor</th>
           <th title="New median: observed WAR to date + rest-of-season projection, which blends the plan with his pace — the more he has played, the more the pace counts">New median</th>
           <th title="New ceiling: new median plus the remaining-season uncertainty (heuristic)">New ceiling</th>
-          <th title="Cross-check against the empirically-calibrated in-season projection (Moneyball's Projected End-of-Season WAR table above) — baseline, with the backtested floor-ceiling range. Blank if this player doesn't yet have enough current-season sample to appear there.">Empirical (obs.)</th>
+          <th title="Cross-check against the workload-aware end-of-season forecast: earned WAR plus remaining opportunities, with historical-error planning bands. Includes pitcher batting; inactive players outside the active/IL forecast are blank.">Season forecast</th>
         </tr></thead>
         <tbody id="war-proj-body"></tbody>
         <tfoot id="war-proj-footer"></tfoot>
       </table>
     </div>
-    <p class="war-proj-note">Method: current split ratings and 1952–54 MLB batting results are blended by split sample size; baserunning and fielding use the league's calibrated tool curves with historical UBR/ZR where available. Pitcher rates blend recent MLB WAR with ratings and discount old starter results when projecting a relief role. Workload follows the roles agreed with Forrest. The ranges are planning bands, not confidence intervals or OOTP forecasts.</p>
+    <p class="war-proj-note">Method: {{ war_projection.source }}. Baserunning and fielding use calibrated tool curves with historical UBR/ZR where available. Pitcher rates blend recent MLB WAR with ratings and discount old starter results when projecting relief. Hover over a role for responsibilities and bench priorities. Workloads are editable estimates; ranges are planning bands, not confidence intervals or OOTP forecasts.</p>
   </div>
 
   {% if war_projection.role_surplus %}{% set rsr = war_projection.role_surplus %}
@@ -57,7 +57,7 @@
         <label><input type="radio" name="rs-horizon" value="y3"> {{ rsr.meta.years[0] }}–{{ (rsr.meta.years[-1]|string)[2:] }} if role holds</label>
       </div>
     </div>
-    <p class="war-proj-note">Projected Role follows the plan above and updates with each preview or save; salaries and retention come from the spot check ({{ rsr.meta.snapshot }}). Standard and Projected-Role use different WAR projections with identical salaries (including retention), so the gap reflects both workload and model. Open a player's Valuation tab for the WAR and salary inputs.</p>
+    <p class="war-proj-note">Projected Role follows the plan above and updates with each preview or save; salaries and retention refresh from current contracts ({{ rsr.meta.snapshot }}). Standard and Projected-Role use different WAR projections with identical salaries (including retention), so the gap reflects workload, actual position and model. Future values assume the role holds and use the contract engine’s control and salary estimates. Open a player's Valuation tab for the WAR and salary inputs.</p>
     <div class="war-proj-scroll">
       <table class="war-proj-table" id="rs-table">
         <thead><tr>
@@ -84,8 +84,7 @@
       document.getElementById("rs-body").innerHTML = sorted.map(r => {
         const x = r.horizons[h] || {std: 0, role: 0};
         ts += x.std; tr += x.role;
-        const tag = r.scenario_note ? ` <span title="${esc(r.scenario_note)}" style="font-size:10px; color:var(--text-dim)">pre-cutdown</span>` : "";
-        return `<tr><td class="left"><a class="player-link" href="/player/${r.pid}">${esc(r.name)}</a>${tag}</td>
+        return `<tr><td class="left"><a class="player-link" href="/player/${r.pid}">${esc(r.name)}</a></td>
           <td class="left">${esc(r.role)}</td><td class="left">${esc(r.workload)}</td>
           ${td(x.std)}${td(x.role, true)}${td(x.role - x.std)}</tr>`;
       }).join("");
@@ -100,16 +99,7 @@
   </script>
   {% endif %}
 
-  <div class="panel">
-    <h2>Outside the projected 25</h2>
-    <p class="war-proj-note">Current Philadelphia 40-man players outside this workload plan. Their projected {{ war_projection.year }} AB/IP is zero in the team total; this list is for promotion and replacement decisions.</p>
-    <div class="war-proj-scroll">
-      <table class="war-proj-table war-proj-outside">
-        <thead><tr><th class="left">Player</th><th>Level</th><th>Active</th><th>Comp</th><th>Ovr</th><th>Pot</th></tr></thead>
-        <tbody id="war-proj-outside"></tbody>
-      </table>
-    </div>
-  </div>
+
 </div>
 
 <script>
@@ -172,8 +162,8 @@
         const c = r.components;
         const input = (field, value, min, max, step) => `<input type="number" data-pid="${r.pid}" data-field="${field}" min="${min}" max="${max}" step="${step}" value="${value}" aria-label="${esc(r.name)} ${field}">`;
         html += `<tr>
-          <td class="left" title="1952–54 MLB sample: ${r.sample} ${r.ab === null ? 'IP' : 'PA'}; smaller samples lean more on ratings"><a class="player-link" href="/player/${r.pid}">${esc(r.name)}</a></td>
-          <td class="left">${esc(r.role)}</td>
+          <td class="left" title="Prior three MLB seasons: ${r.sample} ${r.ab === null ? 'IP' : 'PA'}; smaller samples lean more on ratings"><a class="player-link" href="/player/${r.pid}">${esc(r.name)}</a></td>
+          <td class="left" title="${esc(r.responsibilities)}">${esc(r.role)}</td>
           <td>${r.ab === null ? '—' : input('ab',r.ab,0,750,1)}</td>
           <td>${r.ab === null ? '—' : input('vr_share',r.vr_share,0,100,.1)}</td>
           <td>${r.ab === null ? '—' : r.vl_share.toFixed(1)+'%'}</td>
@@ -200,10 +190,7 @@
       <th>${cell(t.total)}</th><th></th>
       <th>${cell(t.observed)}</th><th></th>
       <th>${signed(t.outlook.floor)}</th><th>${cell(t.outlook.median)}</th><th>${signed(t.outlook.ceiling)}</th><th></th></tr>`;
-    document.getElementById('war-proj-outside').innerHTML = data.outside.map(r => `<tr>
-      <td class="left"><a class="player-link" href="/player/${r.pid}">${esc(r.name)}</a></td>
-      <td>${esc(r.level)}</td><td>${r.active ? 'Yes' : 'No'}</td>
-      <td>${r.composite ?? '—'}</td><td>${r.ovr ?? '—'}</td><td>${r.pot ?? '—'}</td></tr>`).join('') || '<tr><td colspan="6">No other 40-man players found.</td></tr>';
+
   }
   function values() {
     const result = {};

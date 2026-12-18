@@ -10,11 +10,12 @@ from war_projection_queries import (
 
 
 def test_suggested_25_has_complete_workload():
-    assert len(SEED) == 26
-    assert len(PITCHER_IDS) == 11
+    assert len(SEED) == 25
+    assert len(PITCHER_IDS) == 10
     assert sum(v[2] for pid,v in SEED.items() if pid in PITCHER_IDS) == DEFAULT_TEAM_IP
     assert sum(v[2] for pid,v in SEED.items() if pid not in PITCHER_IDS) == DEFAULT_POSITION_AB + DEFAULT_PH_AB
-    assert {24366, 22403, 24700, 26113, 23796} <= set(SEED)  # Ayala/Mines/N. Miller/Hartman/Shipley
+    assert {24366, 22403, 24700, 26113, 23937, 25314} <= set(SEED)
+    assert not ({23796, 25350, 24460} & set(SEED))  # Shipley, Austin, Mitchell
     # Departed or off the plan: Yariv, Davis, McGaha, Rivera, Cano, Thorne
     assert not ({24800, 22312, 24233, 24723, 21573, 25323} & set(SEED))
 
@@ -34,7 +35,7 @@ def test_split_override_changes_batting_only_for_ph():
 
 
 def test_reib_is_everyday_third_baseman_regardless_of_split():
-    """Reib no longer splits 3B/1B (Cano takes 1B vs L) — his positional
+    """Reib no longer splits 3B/1B (Nate Miller is everyday 1B) — his positional
     credit must not depend on his vR share."""
     player = {"pid": 23770, "position": "3B", "cntct": 55, "gap": 55,
               "pow": 55, "eye": 55, "speed": 40, "steal": 40,

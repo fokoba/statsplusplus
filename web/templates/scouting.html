@@ -1,5 +1,7 @@
 {% extends "base.html" %}
+{% from "_position_eligibility.html" import eligibility_badges %}
 {% block content %}
+{% if active_league_slug == "ppl" %}<p class="eligibility-note text-dim">Groups retain valuation roles. Fielding badges show alternate eligibility; <a href="/position-finder">Position Finder scans all roles, including pitcher conversions →</a>.</p>{% endif %}
 
 <div class="page-header">
   <h1>Scouting Targets</h1>
@@ -25,11 +27,11 @@
     <label><input type="radio" name="roster-view" value="mlb" {% if roster_view == 'mlb' %}checked{% endif %} onchange="scoutSetRoster(this)"> My MLB Team</label>
     <label><input type="radio" name="roster-view" value="org" {% if roster_view == 'org' %}checked{% endif %} onchange="scoutSetRoster(this)"> My Whole Org</label>
   </div>
-  <label style="font-size:13px" title="Dims rows whose personality Type is Selfish, Outspoken, Unmotivated, or Disruptive.">
+  <label style="font-size:13px" title="Dims confirmed negative types or supported negative-family trait combinations. Development traits are separate.">
     <input type="checkbox" id="negpers-filter" onchange="filterPers()">
     Dim bad personalities
   </label>
-  <label style="font-size:13px" title="Bolds rows whose personality Type is Fan Fav, Sparkplug, Captain, Humble, or Prankster.">
+  <label style="font-size:13px" title="Highlights confirmed positive types and supported Sparkplug inference; tentative Captain is informational only.">
     <input type="checkbox" id="pospers-filter" onchange="filterPers()">
     Show positive personalities
   </label>
@@ -63,7 +65,7 @@
       {% for p in players %}
       <tr{% if p.is_mine and p.is_protected %} class="scout-mine-protected-row" title="Already on your 40-man — protected"{% elif p.is_mine %} class="scout-mine-row"{% endif %} data-ptype="{{ p.personality_type_class }}" data-dev-good="{{ '1' if p.dev_good else '' }}" data-dev-bad="{{ '1' if p.dev_bad else '' }}">
         <td><input type="checkbox" class="scout-checkbox" data-pid="{{ p.pid }}" data-page="{{ page_key }}"></td>
-        <td class="left">{% if p.is_mine %}<span class="{{ 'scout-mine-tag-protected' if p.is_protected else 'scout-mine-tag' }}">{{ p.roster_tag }}</span>{% endif %}<a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a></td>
+        <td class="left">{% if p.is_mine %}<span class="{{ 'scout-mine-tag-protected' if p.is_protected else 'scout-mine-tag' }}">{{ p.roster_tag }}</span>{% endif %}<a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a> {% if p.position_eligibility %}{{ eligibility_badges(p.position_eligibility) }}{% endif %}</td>
         <td>{{ p.age if p.age is not none else '-' }}</td>
         <td><span class="ovr-color" data-g="{{ p.composite_score }}">{{ p.composite_score if p.composite_score is not none else '-' }}</span></td>
         {% if value_key %}
@@ -72,7 +74,7 @@
         </td>
         {% endif %}
         <td>{{ p.acc or '-' }}</td>
-        <td class="pers-type-col"><span class="ptype-{{ p.personality_type_class }}" style="font-size:11px">{{ p.personality_type }}</span></td>
+        <td class="pers-type-col"><span class="ptype-{{ p.personality_type_class }}" title="{{ p.personality_evidence|default('') }}" style="font-size:11px">{{ p.personality_type }}</span></td>
         <td class="pers-type-col pers-notes" style="font-size:11px">
           {%- if p.buffs %}<span class="buff">{{ p.buffs|join(", ") }}</span>{% endif -%}
           {%- if p.concerns %}<span class="concern">{{ p.concerns|join(", ") }}</span>{% endif -%}

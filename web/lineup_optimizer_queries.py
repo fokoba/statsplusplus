@@ -9,7 +9,7 @@ start out of who's already up," matching how the feature was asked for.
 """
 
 from statsplusplus.evaluation.park_fit import (
-    load_park_factors, compute_batter_park_fit, compute_batter_park_value_pct,
+    load_park_factors, compute_batter_park_fit, describe_home_park_effects,
 )
 from statsplusplus.config.ratings import norm_continuous as _normc
 from web_league_context import get_db, get_cfg, my_team_id, team_names_map, team_abbr_map, level_map
@@ -219,6 +219,9 @@ def get_lineup_optimizer(opponent_id=None, is_home=True):
     entries = _build_entries(rows, ratings_scale, park, hitter_weights, pitcher_weights,
                               set(), is_mine=True)
 
+    for p in entries:
+        p["park_effects"] = describe_home_park_effects(park, is_pitcher=p["is_pitcher"])
+
     hitters = [p for p in entries if not p["is_pitcher"]]
     pitchers = [p for p in entries if p["is_pitcher"]]
 
@@ -389,14 +392,13 @@ def get_best_by_park(roster_scope="mlb", top_n=None, opponent_id=None, is_home=T
                       "power": _normc(pot_pow, ratings_scale), "eye": _normc(pot_eye, ratings_scale)}
         weights = hitter_weights.get(group, hitter_weights.get("COF", {}))
         park_fit = compute_batter_park_fit(tools, bats, weights, park) if park else None
-        park_value_pct = compute_batter_park_value_pct(tools, bats, weights, park) if park else None
         park_delta = _park_delta(park_fit)
 
         by_group.setdefault(group, []).append({
             "pid": pid, "name": name, "age": age,
             "level": lmap.get(str(level), "MLB" if is_mlb else str(level)),
             "is_mlb": is_mlb,
-            "composite_score": comp, "park_fit": park_fit, "park_value_pct": park_value_pct,
+            "composite_score": comp, "park_fit": park_fit, "park_effects": describe_home_park_effects(park, bats),
             "park_delta": park_delta, "adjusted": round(comp + park_delta),
         })
 

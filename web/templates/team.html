@@ -1,7 +1,10 @@
 {% extends "base.html" %}
+{% from "_park_effects.html" import home_park_cell %}
+{% from "_position_eligibility.html" import eligibility_badges %}
 {% block content %}
 
 <h1 class="page-title"><img class="team-logo-hd" src="/team-logo/{{ tid }}" alt="" onerror="this.remove()">{{ team_name }} <a href="{{ statsplus_base }}/team/{{ tid }}" target="_blank" class="ext-link" title="View on StatsPlus">↗</a></h1>
+{% include '_rating_environment.html' %}
 
 {# ── Summary Bar — KPI Cards ── #}
 {% macro rank_sub(r) %}
@@ -436,7 +439,12 @@
       ? ' title="Season: ' + p.pa_to_date + ' PA played + ' + Math.round(p.pa) + ' PA projected = ' + p.pa_total +
         ' PA. WAR: ' + p.war_to_date.toFixed(1) + ' banked + ' + p.war_ros.toFixed(1) + ' rest of season. % is the share of remaining PA."'
       : '';
-    return '<div class="' + cls + '"' + tip + '><span class="dc-name">' + name + lvl + '</span>' + age + main + pt + '</div>';
+    return '<div class="' + cls + '"' + withResponsibilities(tip, p) + '><span class="dc-name">' + name + lvl + '</span>' + age + main + pt + '</div>';
+  }
+
+  function withResponsibilities(tip, p) {
+    var note = (p.responsibilities || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+    return !note ? tip : tip ? tip.slice(0, -1) + ' ' + note + '"' : ' title="' + note + '"';
   }
 
   function pitcherRow(p, stat, prefix) {
@@ -449,7 +457,7 @@
       ? ' title="Season: ' + p.ip_to_date.toFixed(1) + ' IP pitched + ' + p.ip.toFixed(1) + ' IP projected = ' + p.ip_total.toFixed(1) +
         ' IP. WAR: ' + p.war_to_date.toFixed(1) + ' banked + ' + p.war_ros.toFixed(1) + ' rest of season. % is the share of remaining IP."'
       : '';
-    return '<div class="dc-pitcher"' + tip + '>' +
+    return '<div class="dc-pitcher"' + withResponsibilities(tip, p) + '>' +
       (prefix ? '<span class="dc-pit-num dc-role-' + (prefix.replace('.','') || '').toLowerCase() + '">' + prefix + '</span>' : '') +
       '<span class="dc-name"><a class="player-link" href="/player/' + p.pid + '">' + short + '</a>' + lvl + '</span>' + main + pt + '</div>';
   }
@@ -682,7 +690,7 @@
   <div class="org-top">
   {# ── Position Depth ── #}
   <div class="panel org-depth-panel">
-    <h2>Position Depth</h2>
+    <h2>Position Depth</h2><p class="eligibility-note text-dim">Assignments below retain current roles. <a href="/position-finder?team={{ team_id }}">Find eligible alternatives and training paths →</a></p>
     <table class="org-depth-table">
       <thead>
         <tr>
@@ -718,7 +726,7 @@
           </td>
           {% if row.mlb %}
             {% set m = row.mlb[0] %}
-          <td class="left"><a class="player-link" href="/player/{{ m.pid }}">{{ m.name }}</a></td>
+          <td class="left" title="{{ m.responsibilities or '' }}"><a class="player-link" href="/player/{{ m.pid }}">{{ m.name }}</a></td>
           <td>{{ m.age }}</td>
           <td><span class="ovr-color" data-g="{{ m.ovr }}">{{ m.ovr }}</span></td>
           <td>{{ m.war }}</td>
@@ -728,7 +736,7 @@
           {% endif %}
           {% if row.backup %}
             {% set b = row.backup %}
-          <td class="left col-sep"><a class="player-link" href="/player/{{ b.pid }}">{{ b.name }}</a></td>
+          <td class="left col-sep" title="{{ b.responsibilities or '' }}"><a class="player-link" href="/player/{{ b.pid }}">{{ b.name }}</a></td>
           <td><span class="ovr-color" data-g="{{ b.ovr }}">{{ b.ovr }}</span></td>
           <td class="{{ 'pos' if b.surplus > 0 else 'neg' if b.surplus < 0 else '' }}">${{ b.surplus }}{{ money_unit }}</td>
           {% elif row.is_first and row.parent_pos not in ('SP','RP') %}
@@ -739,7 +747,7 @@
           {% if row.prospect %}
             {% set p = row.prospect %}
           <td class="left col-sep" style="font-weight:600">{% if row.is_first %}{{ p.bucket }}{% endif %}</td>
-          <td class="left"><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a></td>
+          <td class="left"><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a> {% if p.position_eligibility %}{{ eligibility_badges(p.position_eligibility) }}{% endif %}</td>
           <td>{{ p.age }}</td>
           <td>
             {%- set fv = p.fv -%}
@@ -779,7 +787,7 @@
           {% for p in org.surplus_leaders[:20] %}
           <tr>
             <td>{{ loop.index }}</td>
-            <td class="left"><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a></td>
+            <td class="left"><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a> {% if p.position_eligibility %}{{ eligibility_badges(p.position_eligibility) }}{% endif %}</td>
             <td>{{ p.pos }}</td>
             <td class="{{ 'pos' if p.surplus > 0 else 'neg' if p.surplus < 0 else '' }}">${{ p.surplus }}{{ money_unit }}</td>
             <td>
@@ -828,7 +836,7 @@
       <tbody>
         {% for p in org.retention %}
         <tr>
-          <td class="left"><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a></td>
+          <td class="left"><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a> {% if p.position_eligibility %}{{ eligibility_badges(p.position_eligibility) }}{% endif %}</td>
           <td>{{ p.pos }}</td>
           <td><span class="ovr-color" data-g="{{ p.ovr }}">{{ p.ovr }}</span></td>
           <td>{{ p.age }}</td>
@@ -928,7 +936,7 @@
           <th data-sort="num">Age</th>
           <th data-sort="num" title="Composite score (20-80 scale)">Comp</th>
           <th data-sort="num" title="Wins Above Replacement" class="col-sep">WAR</th>
-          <th data-sort="num" title="Current-season WAR prorated to a full season. See the tier color for what that pace is worth: Historic (8.0+) / All-Star (5.0+) / Everyday (2.0+) / Reserve (0+) / Replacement (below 0).">Pace</th>
+          <th data-sort="num" title="Pitching WAR prorated using team games played and the league's full schedule, preserving actual innings usage. Requires 30 IP; injured players are adjusted for remaining availability. This is observed pace, not a talent forecast.">Pace</th>
           <th data-sort="num" title="Innings pitched" class="col-sep">IP</th>
           <th data-sort="num" data-sort-best="low" title="Earned run average">ERA</th>
           <th data-sort="num" data-sort-best="low" title="Walks + hits per inning pitched">WHIP</th>
@@ -993,10 +1001,10 @@
     <button class="split-btn" onclick="defSwitchSubtab(this, 'potential')">Fielding Potential</button>
     <button class="split-btn" onclick="defSwitchSubtab(this, 'observed')">Observed</button>
     <span style="margin-left:auto; display:flex; align-items:center; gap:12px; font-size:12px; color:var(--text-dim)">
-      <label title="Dims rows whose personality Type is Selfish, Outspoken, Unmotivated, or Disruptive.">
+      <label title="Dims confirmed negative types or supported negative-family trait combinations. Development traits are separate.">
         <input type="checkbox" id="def-negpers-filter" onchange="defFilterPers()"> Dim bad personalities
       </label>
-      <label title="Bolds rows whose personality Type is Fan Fav, Sparkplug, Captain, Humble, or Prankster.">
+      <label title="Highlights confirmed positive types and supported Sparkplug inference; tentative Captain is informational only.">
         <input type="checkbox" id="def-pospers-filter" onchange="defFilterPers()"> Show positive personalities
       </label>
       <label title="Bolds rows with a high Work Ethic, Baseball IQ, or Adaptability.">
@@ -1009,7 +1017,7 @@
   </div>
 
   {% macro def_pers_cells(p) %}
-  <td><span class="ptype-{{ p.personality_type_class }}">{{ p.personality_type }}</span></td>
+  <td><span class="ptype-{{ p.personality_type_class }}" title="{{ p.personality_evidence|default('') }}">{{ p.personality_type }}</span></td>
   <td class="pers-notes">{% for b in p.buffs %}<span class="buff">{{ b }}</span>{% endfor %}{% for c in p.concerns %}<span class="concern">{{ c }}</span>{% endfor %}{% if not p.buffs and not p.concerns %}—{% endif %}</td>
   {% endmacro %}
 
@@ -1062,7 +1070,7 @@
       <tbody>
         {% for p in rows %}
         <tr data-ptype="{{ p.personality_type_class }}" data-dev-good="{{ '1' if p.dev_good else '' }}" data-dev-bad="{{ '1' if p.dev_bad else '' }}">
-          <td class="left"><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a></td>
+          <td class="left"><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a> {% if p.position_eligibility %}{{ eligibility_badges(p.position_eligibility) }}{% endif %}</td>
           {{ def_pers_cells(p) }}
           {{ def_comp_cells(p) }}
           <td class="col-sep">{{ p.age }}</td>
@@ -1102,7 +1110,7 @@
         <th data-sort="num" title="vL composite">vL</th>
         <th data-sort="num" data-sort-best="low" class="col-sep">Age</th>
         <th data-sort="str">Level</th>
-        <th data-sort="pos" class="left">Pos</th>
+        <th data-sort="pos" class="left">Pos</th><th class="left">Fielding Fit</th>
         {% for lbl in ['C','1B','2B','3B','SS','LF','CF','RF'] %}
         <th data-sort="str"{% if loop.first %} class="col-sep"{% endif %}>{{ lbl }}</th>
         {% endfor %}
@@ -1111,12 +1119,12 @@
     <tbody>
       {% for p in rows %}
       <tr data-ptype="{{ p.personality_type_class }}" data-dev-good="{{ '1' if p.dev_good else '' }}" data-dev-bad="{{ '1' if p.dev_bad else '' }}">
-        <td class="left"><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a></td>
+        <td class="left"><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a> {% if p.position_eligibility %}{{ eligibility_badges(p.position_eligibility) }}{% endif %}</td>
         {{ def_pers_cells(p) }}
         {{ def_comp_cells(p) }}
         <td class="col-sep">{{ p.age }}</td>
         <td>{{ p.level }}</td>
-        <td class="left" data-sort-value="{{ p.pos_sort }}">{{ p.pos }}</td>
+        <td class="left" data-sort-value="{{ p.pos_sort }}">{{ p.pos }}</td><td class="left eligibility-col">{{ eligibility_badges(p.position_eligibility) }}</td>
         {% for lbl in ['C','1B','2B','3B','SS','LF','CF','RF'] %}
         {% set cell = p.positions[lbl] %}
         <td{% if loop.first %} class="col-sep"{% endif %}>
@@ -1141,9 +1149,9 @@
   <div class="def-subtab" data-def-subtab="potential" style="display:none">
     <div class="panel">
       <div style="font-size:12px; color:var(--text-dim); margin-bottom:10px">
-        Every position a player has any real potential rating at (excluding pitcher) but hasn't fully reached yet —
+        Every reported fielding position, including hidden positions for listed pitchers —
         current → potential, or a green checkmark once current catches up to potential. Positions never evaluated
-        for that player are blank.
+        for that player stay blank. A green check means the current grade reached its exported potential, not that the PPL readiness target is met.
       </div>
       <div class="level-filter-btns" style="display:flex; gap:2px; margin-bottom:10px">
         <button class="filter-btn active" onclick="defSwitchPotentialScope(this, 'mlb')">MLB</button>
@@ -1185,7 +1193,7 @@
     <tbody>
       {% for p in rows %}
       <tr data-def-pos="{{ p.pos }}" data-ptype="{{ p.personality_type_class }}" data-dev-good="{{ '1' if p.dev_good else '' }}" data-dev-bad="{{ '1' if p.dev_bad else '' }}">
-        <td class="left"><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a></td>
+        <td class="left"><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a> {% if p.position_eligibility %}{{ eligibility_badges(p.position_eligibility) }}{% endif %}</td>
         {{ def_pers_cells(p) }}
         {{ def_comp_cells(p) }}
         <td class="col-sep">{{ p.level }}</td>
@@ -1288,10 +1296,10 @@ function defFilterPers() {
     </div>
     <div class="roster-controls">
       <span style="display:flex; align-items:center; gap:12px; font-size:12px; color:var(--text-dim)">
-        <label title="Dims rows whose personality Type is Selfish, Outspoken, Unmotivated, or Disruptive.">
+        <label title="Dims confirmed negative types or supported negative-family trait combinations. Development traits are separate.">
           <input type="checkbox" id="intl-negpers-filter" onchange="intlFilterPers()"> Dim bad personalities
         </label>
-        <label title="Bolds rows whose personality Type is Fan Fav, Sparkplug, Captain, Humble, or Prankster.">
+        <label title="Highlights confirmed positive types and supported Sparkplug inference; tentative Captain is informational only.">
           <input type="checkbox" id="intl-pospers-filter" onchange="intlFilterPers()"> Show positive personalities
         </label>
         <label title="Bolds rows with a high Work Ethic, Baseball IQ, or Adaptability.">
@@ -1326,7 +1334,7 @@ function defFilterPers() {
           <td><span class="ovr-color" data-g="{{ p.ceiling_score }}">{{ p.ceiling_score if p.ceiling_score is not none else '-' }}</span></td>
           <td class="left">{{ p.fv_str }}{% if p.risk %} <span style="font-size:10px;color:{% if p.risk == 'Low' %}#4caf50{% elif p.risk == 'Medium' %}#ffc107{% elif p.risk == 'High' %}#ff9800{% else %}#f44336{% endif %}">{{ p.risk[0] }}</span>{% endif %}</td>
           <td>{{ p.acc or '-' }}</td>
-          <td><span class="ptype-{{ p.personality_type_class }}">{{ p.personality_type }}</span></td>
+          <td><span class="ptype-{{ p.personality_type_class }}" title="{{ p.personality_evidence|default('') }}">{{ p.personality_type }}</span></td>
           <td class="left pers-notes">
             {%- if p.buffs %}<span class="buff">{{ p.buffs|join(", ") }}</span>{% endif -%}
             {%- if p.buffs and p.concerns %}<br>{% endif -%}
@@ -1484,7 +1492,7 @@ function intlFilterPers() {
           {% for p in upcoming_fa %}
           <tr>
             <td data-sort-value="{{ p.pos }}">{{ p.pos }}</td>
-            <td><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a></td>
+            <td><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a> {% if p.position_eligibility %}{{ eligibility_badges(p.position_eligibility) }}{% endif %}</td>
             <td>{{ p.age }}</td>
             <td>{{ p.ovr }}</td>
             <td>{{ p.salary|money }}</td>
@@ -1516,7 +1524,7 @@ function intlFilterPers() {
         <tbody>
           {% for p in payroll_summary.players %}
           <tr>
-            <td class="left"><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a>
+            <td class="left"><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a> {% if p.position_eligibility %}{{ eligibility_badges(p.position_eligibility) }}{% endif %}
               {%- if p.ntc %} <span class="opt-badge opt-ntc">NTC</span>{% endif %}
               {%- if p.carried_pct %} <span class="opt-badge opt-ret" title="Traded away, but you kept this share of his salary — counted in your payroll">KEPT {{ (p.carried_pct * 100)|round|int }}%</span>{% endif %}{%- if p.retained_pct %} <span class="opt-badge opt-ret" title="Another team keeps paying this share of his salary — excluded from your payroll">RET {{ (p.retained_pct * 100)|round|int }}%</span>{% endif %}{%- if p.minors_pay %} <span class="opt-badge opt-ret" title="League-minimum player in the minors — the game pays only 16.5% of his salary until he's called up">MiL 16.5%</span>{% endif %}</td>
             {% for s in p.by_year %}
@@ -1544,6 +1552,7 @@ function intlFilterPers() {
 {# ══════ Player Development ══════ #}
 {% set acc_rank = {'VH': 5, 'H': 4, 'A': 3, 'L': 2, 'VL': 1} %}
 <div class="tab-content" id="tab-dev">
+  <p><a class="btn btn-sm" href="/scouting-targets?team={{ tid }}">Scouting Targets — this organization</a> <a href="/scouting-targets">All organizations</a></p>
   <div class="columns">
     <div class="panel">
       <h2>Farm System <span style="color:var(--text-dim); font-weight:400; font-size:13px">({{ farm|length }} contributing — FV 40+, age 25 or younger)</span></h2>
@@ -1554,9 +1563,9 @@ function intlFilterPers() {
         {% if farm|length > 15 %}
         <button type="button" class="btn btn-sm" id="farm-toggle-btn" onclick="toggleFarmRows()">Show all</button>
         {% endif %}
-        {% set farm_low = farm|selectattr('surplus', 'lt', 10)|list|length %}
+        {% set farm_low = (farm+farm_sub40)|selectattr('surplus_raw', 'lt', 10000)|list|length %}
         {% if farm_low %}
-        <label style="font-size:12px; color:var(--text-dim); cursor:pointer" title="FV 40+ prospects worth under $10k in surplus. Hidden to cut clutter; still counted in Farm Depth totals and rankings.">
+        <label style="font-size:12px; color:var(--text-dim); cursor:pointer" title="Prospects worth under $10k in surplus, including FV below 40. Hidden to cut clutter; valuations and totals do not change.">
           <input type="checkbox" id="farm-low-box" onchange="applyFarmRows()"> Include under $10k ({{ farm_low }})
         </label>
         {% endif %}
@@ -1572,6 +1581,11 @@ function intlFilterPers() {
         </span>
         <button type="button" class="btn btn-sm" onclick="exportTableCSV('farm-system-table', 'farm_system.csv')" title="Export every currently-shown row as CSV">⬇ CSV</button>
       </div>
+      {% if active_league_slug == 'ppl' %}<div class="eligibility-note">
+        <label>Fielding position <select id="farm-position-filter" onchange="applyFarmRows()"><option value="all">All positions</option>{% for pos in ['CF','SS','C','1B','2B','3B','LF','RF'] %}<option>{{ pos }}</option>{% endfor %}</select></label>
+        <label>Readiness <select id="farm-eligibility-mode" onchange="applyFarmRows()"><option value="all">All primary paths</option><option value="ready">Meets target now</option><option value="experience">Position reps needed</option><option value="training">Tool improvement needed</option><option value="scouting">Position potential unreported</option><option value="longer_shot">Longer shots only</option></select></label>
+        <a href="/position-finder?team={{ team_id }}">All organization candidates →</a>
+      </div>{% endif %}
       <table id="farm-system-table">
         <thead>
           <tr>
@@ -1584,10 +1598,10 @@ function intlFilterPers() {
         </thead>
         <tbody>
           {% for p in farm %}
-          <tr data-acc="{{ p.acc or '' }}"{% if p.surplus < 10 %} data-low-surplus="1"{% endif %}{% if p.rank > 15 %} class="farm-row-extra" style="display:none"{% endif %}>
+          <tr data-eligibility='{{ p.position_eligibility|tojson }}' data-acc="{{ p.acc or '' }}"{% if p.surplus_raw < 10000 %} data-low-surplus="1"{% endif %}{% if p.rank > 15 %} class="farm-row-extra" style="display:none"{% endif %}>
             <td>{{ p.rank }}</td>
             <td data-sort-value="{{ p.pos_order }}">{{ p.bucket }}</td>
-            <td><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a></td>
+            <td><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a> {% if p.position_eligibility %}{{ eligibility_badges(p.position_eligibility) }}{% endif %}</td>
             <td>{{ p.age }}</td>
             <td class="left">{{ p.fv_str }}{% if p.risk %} <span style="font-size:10px;color:{% if p.risk == 'Low' %}#4caf50{% elif p.risk == 'Medium' %}#ffc107{% elif p.risk == 'High' %}#ff9800{% else %}#f44336{% endif %}">{{ p.risk[0] }}</span>{% endif %}</td>
             <td{% if p.dev %} data-sort-value="{{ p.dev.z }}"{% endif %}>{% if p.dev %}<span class="dev-{{ p.dev.css_class }}"{% if p.dev.dim %} style="opacity:0.5"{% endif %} title="{{ p.dev.schedule_note }} ({{ p.dev.confidence }} confidence)">{{ p.dev.icon }}</span>{% if p.dev.schedule_badge_text %} <span class="sched-badge {{ p.dev.schedule_badge_css }}" title="{{ p.dev.schedule_label }}: {{ p.dev.schedule_note }}">{{ p.dev.schedule_badge_text }}</span>{% endif %}{% endif %}</td>
@@ -1598,10 +1612,10 @@ function intlFilterPers() {
           </tr>
           {% endfor %}
           {% for p in farm_sub40 %}
-          <tr class="farm-row-sub40" data-acc="{{ p.acc or '' }}" style="display:none">
+          <tr class="farm-row-sub40" data-eligibility='{{ p.position_eligibility|tojson }}' data-acc="{{ p.acc or '' }}"{% if p.surplus_raw < 10000 %} data-low-surplus="1"{% endif %} style="display:none">
             <td data-sort-value="9999">–</td>
             <td data-sort-value="{{ p.pos_order }}">{{ p.bucket }}</td>
-            <td><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a></td>
+            <td><a class="player-link" href="/player/{{ p.pid }}">{{ p.name }}</a> {% if p.position_eligibility %}{{ eligibility_badges(p.position_eligibility) }}{% endif %}</td>
             <td>{{ p.age }}</td>
             <td class="left">{{ p.fv_str }}{% if p.risk %} <span style="font-size:10px;color:{% if p.risk == 'Low' %}#4caf50{% elif p.risk == 'Medium' %}#ffc107{% elif p.risk == 'High' %}#ff9800{% else %}#f44336{% endif %}">{{ p.risk[0] }}</span>{% endif %}</td>
             <td{% if p.dev %} data-sort-value="{{ p.dev.z }}"{% endif %}>{% if p.dev %}<span class="dev-{{ p.dev.css_class }}"{% if p.dev.dim %} style="opacity:0.5"{% endif %} title="{{ p.dev.schedule_note }} ({{ p.dev.confidence }} confidence)">{{ p.dev.icon }}</span>{% endif %}</td>
@@ -1624,7 +1638,7 @@ function intlFilterPers() {
       </div>
       <div class="columns team-stats-pair">
         <div>
-          <h3>By Position</h3>
+          <h3>By Valuation Position</h3>
           <table class="stats-rank-table">
             <thead><tr><th>Pos</th><th>Count</th><th>Surplus</th></tr></thead>
             <tbody>
@@ -1693,6 +1707,10 @@ function intlFilterPers() {
 function applyFarmRows() {
   var btn = document.getElementById('farm-toggle-btn');
   var expanded = btn ? btn.dataset.expanded === '1' : true;
+  var posSelect=document.getElementById('farm-position-filter');
+  var fieldPos=posSelect?posSelect.value:'all';
+  var modeSelect=document.getElementById('farm-eligibility-mode');
+  var fieldMode=modeSelect?modeSelect.value:'all';
   var sub40Box = document.getElementById('farm-sub40-box');
   var sub40 = sub40Box ? sub40Box.checked : false;
   var accSel = document.querySelector('input[name="farm-acc"]:checked');
@@ -1705,6 +1723,10 @@ function applyFarmRows() {
     if (tr.dataset.lowSurplus === '1' && !(lowBox && lowBox.checked)) accOk = false;
     var base = tr.classList.contains('farm-row-sub40') ? sub40
              : (!tr.classList.contains('farm-row-extra') || expanded || acc !== 'all');
+    if(fieldPos!=='all') {
+      base=tr.classList.contains('farm-row-sub40')?sub40:true;
+      if(!PositionEligibility.matches(JSON.parse(tr.dataset.eligibility || 'null'),fieldPos,fieldMode)) accOk=false;
+    }
     tr.style.display = (base && accOk) ? '' : 'none';
   });
 }
@@ -1834,10 +1856,10 @@ function toggleFarmRows() {
         <th data-sort="num" title="0 = perfectly balanced across core tools, 100 = one standout carrying tool. Spread between best and worst core tool (Contact/Gap/Power/Eye for hitters, Stuff/Movement/Control for pitchers) on the 20-80 scale.">Balance</th>
         {% endif %}
         {% if show_park %}
-        <th data-sort="num" title="-100 to 100: how well this player's skills match your home park's factors. Hitters: Contact/Gap/Power vs this park's AVG/2B+3B/HR factors (handedness-split). Pitchers: real observed GB%/K%/BB% when available, scouting tools otherwise. Not-yet-MLB players are scored on their POTENTIAL tools, not current — reflects who they'll grow into.">Park Fit</th>
+        <th data-sort="num" title="Relative fit, -100 to +100; not a production percentage, WAR or dollar value. Does not model defense or dimensions. Hitters: Contact/Gap/Power vs this park's AVG/2B+3B/HR factors (handedness-split). Pitchers: real observed GB%/K%/BB% when available, scouting tools otherwise. Not-yet-MLB players are scored on their POTENTIAL tools, not current — reflects who they'll grow into.">Park Fit</th>
         {% endif %}
         {% if show_park_value %}
-        <th data-sort="num" title="Estimated $ swing in Long-Term Surplus from park fit alone — Park Fit quantified into dollars. Deliberately NOT included in Long-Term Surplus or Rec. Bid above; this is a discovery signal on top of them, not a correction to them.">Park Value</th>
+        <th data-sort="num" title="Configured home HR factor versus neutral, by batter hand; pitchers show HR allowed. Switch hitters show both sides. Hover for AVG/2B/3B factors. Not a surplus adjustment.">Home HR Δ</th>
         {% endif %}
         <th class="left">Type</th>
         <th class="left">Notes</th>
@@ -1883,9 +1905,9 @@ function toggleFarmRows() {
         <td class="{{ 'pos' if p.park_fit and p.park_fit > 0 else 'neg' if p.park_fit and p.park_fit < 0 else '' }}">{{ p.park_fit if p.park_fit is not none else '-' }}</td>
         {% endif %}
         {% if show_park_value %}
-        <td class="{{ 'pos' if p.park_value and p.park_value > 0 else 'neg' if p.park_value and p.park_value < 0 else '' }}">{{ '$' + p.park_value|string + money_unit if p.park_value is not none else '-' }}</td>
+        {{ home_park_cell(p) }}
         {% endif %}
-        <td class="left"><span class="ptype-{{ p.personality_type_class }}">{{ p.personality_type }}</span></td>
+        <td class="left"><span class="ptype-{{ p.personality_type_class }}" title="{{ p.personality_evidence|default('') }}">{{ p.personality_type }}</span></td>
         <td class="left pers-notes" style="font-size:12px">
           {%- if p.buffs %}<span class="buff">{{ p.buffs|join(", ") }}</span>{% endif -%}
           {%- if p.buffs and p.concerns %}<br>{% endif -%}
@@ -1914,11 +1936,11 @@ function toggleFarmRows() {
   {% endmacro %}
 
   <div style="margin-bottom:16px; display:flex; gap:16px; flex-wrap:wrap">
-    <label style="font-size:13px" title="Dims rows whose personality Type is Selfish, Outspoken, Unmotivated, or Disruptive.">
+    <label style="font-size:13px" title="Dims confirmed negative types or supported negative-family trait combinations. Development traits are separate.">
       <input type="checkbox" id="adds-negpers-filter" onchange="addsFilterPers()">
       Dim bad personalities
     </label>
-    <label style="font-size:13px" title="Bolds rows whose personality Type is Fan Fav, Sparkplug, Captain, Humble, or Prankster.">
+    <label style="font-size:13px" title="Highlights confirmed positive types and supported Sparkplug inference; tentative Captain is informational only.">
       <input type="checkbox" id="adds-pospers-filter" onchange="addsFilterPers()">
       Show positive personalities
     </label>

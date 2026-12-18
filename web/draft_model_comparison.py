@@ -13,20 +13,35 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_ROOT = ROOT / 'data/upstream/falsone'
-CONFIG_FILES = ('league_settings','model_weights','tool_weights','league_averages','carrying_tool_config')
+CONFIG_FILES = ('league_settings', 'league_averages')
+COMPARISON_BASIS = 'stock-web-v2'
+INPUT_TABLES = ('players', 'latest_ratings', 'batting_stats', 'pitching_stats',
+                'fielding_stats', 'team_batting_stats', 'team_pitching_stats',
+                'contracts', 'teams', 'league_meta')
+DERIVED_RATING_FIELDS = frozenset((
+    'composite_score', 'ceiling_score', 'tool_only_score', 'secondary_composite',
+    'offensive_grade', 'baserunning_value', 'defensive_value', 'durability_score',
+    'offensive_ceiling', 'true_ceiling', 'positional_percentile',
+    'positional_median', 'proj_woba',
+))
 _jobs = set()
 _lock = threading.Lock()
 log = logging.getLogger(__name__)
 
 
 def input_signature(conn, league_dir, ids, source):
-    """Include scouting, stats, affiliation, contracts and shared PPL calibration."""
-    h = sha256(json.dumps([source['sha'], sorted(ids)]).encode())
-    for table, order in [('players','player_id'),('latest_ratings','player_id'),
-                         ('batting_stats','player_id,year,team_id,split_id'),
-                         ('pitching_stats','player_id,year,team_id,split_id'),('contracts','player_id'),('teams','team_id')]:
+    """Hash raw stock-model inputs, excluding the custom model's outputs."""
+    h = sha256(json.dumps([COMPARISON_BASIS, source['sha'], sorted(ids)]).encode())
+    h.update((ROOT/'scripts/falsone_draft_runner.py').read_bytes())
+    for table in INPUT_TABLES:
         h.update(table.encode())
-        for row in conn.execute(f'SELECT * FROM {table} ORDER BY {order}'):
+        columns = [r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')
+                   if table != 'latest_ratings' or r[1] not in DERIVED_RATING_FIELDS]
+        h.update(json.dumps(columns).encode())
+        if not columns:
+            continue
+        selected = ','.join('"'+c.replace('"', '""')+'"' for c in columns)
+        for row in conn.execute(f'SELECT {selected} FROM "{table}" ORDER BY {selected}'):
             h.update(json.dumps(tuple(row),separators=(',',':')).encode())
     for name in CONFIG_FILES:
         p = Path(league_dir)/'config'/f'{name}.json'
@@ -62,7 +77,11 @@ def build_comparison(league_dir, ids, source=None):
             env=env,capture_output=True,text=True,timeout=600)
         if proc.returncode:
             raise RuntimeError('Independent upstream calculation failed: '+proc.stderr[-1800:])
-        payload=json.loads(result.read_text());payload.update(signature=signature,source=source)
+        payload=json.loads(result.read_text())
+        if payload.get('basis') != COMPARISON_BASIS:
+            raise RuntimeError('Upstream comparison returned an unexpected ranking basis')
+        source = dict(source, calibration='Independently rebuilt stock calibration; same raw PPL scouting and league data')
+        payload.update(signature=signature,source=source)
         dest=league_dir/'config/falsone_draft_comparison.json'
         temp=dest.with_suffix(f'.{os.getpid()}.{threading.get_ident()}.tmp')
         temp.write_text(json.dumps(payload));os.replace(temp,dest)
@@ -92,7 +111,7 @@ def load_comparison(conn, league_dir, ids):
         signature=input_signature(conn,league_dir,ids,source)
         path=league_dir/'config/falsone_draft_comparison.json'
         payload=json.loads(path.read_text()) if path.exists() else {}
-        if payload.get('signature')==signature:
+        if payload.get('signature')==signature and payload.get('basis')==COMPARISON_BASIS:
             return payload
         error_path=league_dir/'config/falsone_draft_error.json'
         if error_path.exists():
@@ -119,4 +138,8 @@ def annotate_rounds(results, teams, comparison):
         r['model_round']=mine
         r['falsone_rank']=other.get('rank')
         r['falsone_round']=other.get('round')
+        r['falsone_detail'] = {key: other.get(key) for key in (
+            'value_rank', 'value_round', 'expected_round', 'pot_rank',
+            'ovr', 'pot', 'fv', 'fv_str', 'surplus',
+        )} if other else None
         r['round_diff']=other['round']-mine if other.get('round') is not None else None

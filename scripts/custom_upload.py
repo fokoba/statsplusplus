@@ -32,6 +32,7 @@ from statsplusplus.data.evaluation_engine import DEFAULT_TOOL_WEIGHTS, load_tool
 from statsplusplus.evaluation.fv import calc_fv_from_dict as calc_fv
 from statsplusplus.evaluation.constants import DEFENSIVE_WEIGHTS
 from statsplusplus.utils.positions import LEVEL_NORM_AGE, PITCH_FIELDS, display_pos
+from statsplusplus.utils.names import display_player_name
 from statsplusplus.data.db import get_conn
 from statsplusplus.evaluation.park_fit import (
     load_park_factors, compute_batter_park_fit, compute_pitcher_park_fit_from_tools,
@@ -64,72 +65,18 @@ _LEVEL_KEY_BY_ABBR = {
 # Outspoken, Captain, Prankster, Disruptive, Fan Fav. Positive/negative
 # split is this app's own judgment call (not an OOTP-provided flag) —
 # flag if any of these read wrong.
-_PERSONALITY_TYPE_POSITIVE = {"Fan Fav", "Sparkplug", "Captain", "Humble", "Prankster"}
-_PERSONALITY_TYPE_NEGATIVE = {"Unmotivated", "Selfish", "Outspoken", "Disruptive"}
-
-# Mirrors team_queries.py's _personality_type_info() / _personality_notes()
-# so Custom Upload's dim/highlight matches the rest of the site exactly —
-# duplicated (not imported) since this module is deliberately DB-free.
-_TRAIT_NOTE_MAP = {
-    "wrk_ethic":    {"H": ("buff", "Hard Worker"), "L": ("concern", "Low Work Ethic")},
-    "int_":         {"H": ("buff", "High IQ"), "L": ("concern", "Low IQ")},
-    "lead":         {"H": ("buff", "Leader"), "L": ("concern", "Low Leadership")},
-    "loy":          {"H": ("buff", "Loyal"), "L": ("concern", "Low Loyalty")},
-    "greed":        {"H": ("concern", "Greedy"), "L": ("buff", "Not Greedy")},
-    "adaptability": {"H": ("buff", "Adaptable"), "L": ("concern", "Low Adaptability")},
-}
-
-
-def _trait_notes(wrk_ethic, intel, lead, loy, greed, adaptability):
-    buffs, concerns = [], []
-    for field, value in (("wrk_ethic", wrk_ethic), ("int_", intel), ("lead", lead),
-                         ("loy", loy), ("greed", greed), ("adaptability", adaptability)):
-        note = _TRAIT_NOTE_MAP.get(field, {}).get(value)
-        if not note:
-            continue
-        kind, label = note
-        (buffs if kind == "buff" else concerns).append(label)
-    return buffs, concerns
-
-
-# Mirrors team_queries.py's _infer_personality_type() — see that copy for
-# the full rationale and the precision numbers behind each rule (mined
-# against 7,228 real confirmed-Type players across both leagues,
-# 2026-09-17, after fixing a bug where this module's own
-# import_fa_asking_prices() was silently dropping Type/Adaptability from
-# every free-agent export — see that function's docstring). Duplicated,
-# not imported, since this module is deliberately DB-free. No Outspoken/
-# Humble/Prankster/Fan Fav rule exists — nothing beat a coin flip for any
-# of them. Disruptive is checked ahead of Selfish because of their overlap
-# zone (Work Ethic=L, Leadership=L, Loyalty=L, Greed=H matches both; 43 of
-# those are actually Disruptive vs 36 Selfish).
-def _infer_personality_type(wrk_ethic, lead, loy, greed, intel=None, adaptability=None):
-    if wrk_ethic == "L" and intel == "L" and adaptability == "L":
-        return {"label": "Likely Unmotivated (High confidence)", "class": "neg"}
-    if wrk_ethic == "L" and lead == "L" and loy == "L":
-        return {"label": "Likely Disruptive (Low confidence)", "class": "neg"}
-    if lead == "L" and loy == "L" and greed == "H":
-        return {"label": "Likely Selfish (Medium confidence)", "class": "neg"}
-    if wrk_ethic == "H" and greed == "N" and adaptability == "H":
-        return {"label": "Likely Sparkplug (Medium confidence)", "class": "pos"}
-    if wrk_ethic == "H" and lead == "H" and adaptability == "N":
-        return {"label": "Likely Captain (Low confidence)", "class": "pos"}
-    return None
+from statsplusplus.evaluation.personality import (
+    POSITIVE_TYPES as _PERSONALITY_TYPE_POSITIVE,
+    NEGATIVE_TYPES as _PERSONALITY_TYPE_NEGATIVE,
+    infer_personality_type as _infer_personality_type,
+    personality_type_info as _personality_type_info,
+    trait_notes as _trait_notes,
+    trait_grade as _trait_grade,
+)
 
 
 def _personality_type_class(ptype, wrk_ethic=None, lead=None, loy=None, greed=None, intel=None, adaptability=None):
-    if ptype and ptype != "Unknown":
-        if ptype == "Normal":
-            return "neutral"
-        if ptype in _PERSONALITY_TYPE_POSITIVE:
-            return "pos"
-        if ptype in _PERSONALITY_TYPE_NEGATIVE:
-            return "neg"
-        return "neutral"
-    inferred = _infer_personality_type(wrk_ethic, lead, loy, greed, intel, adaptability)
-    if inferred:
-        return inferred["class"]
-    return "unscouted" if not ptype else "unknown"
+    return _personality_type_info(ptype,wrk_ethic,lead,loy,greed,intel,adaptability)['class']
 
 
 def _dedupe_header(header: list[str]) -> list[str]:
@@ -474,12 +421,46 @@ def _pitcher_side_tools(d, scale, tools, side):
     return out
 
 
+def _defensive_paths_from_export(d, scale, age, is_pitcher, bat_potential):
+    """Use uploaded scouting only, with the draft board's discovery rules."""
+    from statsplusplus.evaluation.defensive_paths import defensive_training_path
+
+    def grade(column):
+        return _num_scaled(d.get(column), scale)
+
+    throws = (d.get("T") or "").strip()[:1].upper()
+    paths = {}
+    for position, range_col, error_col, arm_col, experience in (
+        ("CF", "OF RNG", "OF ERR", "OF ARM", ("LF", "CF", "RF")),
+        ("SS", "IF RNG", "IF ERR", "IF ARM", ("1B", "2B", "3B", "SS")),
+    ):
+        path = defensive_training_path(
+            position, age=age, current=grade(position), potential=grade(position + " Pot"),
+            range_rating=grade(range_col), error=grade(error_col), arm=grade(arm_col),
+            dp=grade("TDP") if position == "SS" else None,
+            has_experience=any((_num(d.get(col)) or 0) > 0 for col in experience),
+            throws=throws, is_pitcher=is_pitcher, bat_potential=bat_potential,
+        )
+        if path is not None:
+            paths[position] = path
+    catcher = defensive_training_path(
+        "C", age=age, current=grade("C"), potential=grade("C Pot"),
+        blocking=grade("C ABI"), framing=grade("C FRM"), arm=grade("C ARM"),
+        has_experience=(_num(d.get("C")) or 0) > 0, throws=throws,
+        is_pitcher=is_pitcher, bat_potential=bat_potential,
+    )
+    if catcher is not None:
+        paths["C"] = catcher
+    return paths
+
+
 def evaluate_row(d: dict, league_dir=None) -> dict | None:
     """Evaluate one CSV row. Returns None for rows with no usable ID/name."""
     pid = (d.get("ID") or "").strip()
     if not pid:
         return None
     name = f"{d.get('First Name', '')} {d.get('Last Name', '')}".strip() or d.get("Name", "")
+    name = display_player_name(name)
     # ORG is always the parent MLB organization, even for a minor leaguer
     # rostered on a specific affiliate (TM/TM__1/TM__2 give the affiliate's
     # own name/city/abbreviation instead) — use ORG for team grouping so
@@ -521,17 +502,16 @@ def evaluate_row(d: dict, league_dir=None) -> dict | None:
             pass
     stamina = _num_scaled(d.get("STM"), scale) or 50
     acc = _ACC_MAP.get((d.get("SctAcc") or "").strip(), "A")
-    wrk_ethic = (d.get("WE") or "N").strip()
-    intel = (d.get("INT") or "N").strip()
-    lead = (d.get("LEA") or "N").strip()
-    loy = (d.get("LOY") or "N").strip()
-    greed = (d.get("FIN") or "N").strip()
-    adaptability = (d.get("AD") or "N").strip()
+    wrk_ethic = _trait_grade(d.get("WE"))
+    intel = _trait_grade(d.get("INT"))
+    lead = _trait_grade(d.get("LEA"))
+    loy = _trait_grade(d.get("LOY"))
+    greed = _trait_grade(d.get("FIN"))
+    adaptability = _trait_grade(d.get("AD"))
     personality_type = (d.get("Type") or "").strip()
-    personality_class = _personality_type_class(personality_type, wrk_ethic, lead, loy, greed, intel, adaptability)
-    if personality_class == "neg" and (not personality_type or personality_type == "Unknown"):
-        _inferred = _infer_personality_type(wrk_ethic, lead, loy, greed, intel, adaptability)
-        personality_type = _inferred["label"] if _inferred else personality_type
+    type_info = _personality_type_info(personality_type,wrk_ethic,lead,loy,greed,intel,adaptability)
+    personality_class = type_info['class']
+    personality_type = type_info['label']
     buffs, concerns = _trait_notes(wrk_ethic, intel, lead, loy, greed, adaptability)
     dev_good = "H" in (wrk_ethic, intel, adaptability)
     dev_bad = "L" in (wrk_ethic, intel, adaptability)
@@ -541,6 +521,11 @@ def evaluate_row(d: dict, league_dir=None) -> dict | None:
     bucket = _bucket_for_assign(d, is_pitcher, role_str, stamina)
 
     _tool_transforms = tool_weights.get("tool_transforms", {}) or {}
+    from statsplusplus.evaluation.run_environment import load_rating_context
+    _rating_context = load_rating_context(league_dir, tool_weights) if league_dir is not None else None
+    _ppl_context = bool(_rating_context and _rating_context.enabled)
+    _hitter_context = (_rating_context.hitter_kwargs(bucket, age=age,
+                       level=1 if level_key == 'mlb' else level_key) if _rating_context else {})
 
     if is_pitcher:
         role = "RP" if role_str in ("RP", "CL") else "SP"
@@ -554,10 +539,12 @@ def evaluate_row(d: dict, league_dir=None) -> dict | None:
             pot_tools, weights, composite, accuracy=acc, work_ethic=wrk_ethic,
             is_pitcher=True, arsenal=arsenal, stamina=stamina, role=role, age=age or 25,
             ratings_scale=scale,
+            **({'transforms':_transforms} if _ppl_context else {}),
         )
         true_ceiling = compute_true_ceiling(
             pot_tools, weights, composite, accuracy=acc, work_ethic=wrk_ethic,
             is_pitcher=True, arsenal=arsenal, stamina=stamina, role=role,
+            **({'transforms':_transforms} if _ppl_context else {}),
         )
         offensive_ceiling = None
         stf_l, stf_r = tools.get("stuff_l"), tools.get("stuff_r")
@@ -576,22 +563,24 @@ def evaluate_row(d: dict, league_dir=None) -> dict | None:
         pot_tools = _hitter_potential_tools(d, scale)
         defense, def_weights = _defense_for_bucket(d, bucket, scale)
         pot_defense = defense  # no granular defensive *potential* fields exist in this export either
-        composite = compute_composite_hitter(tools, weights, defense, def_weights, _transforms)
+        composite = compute_composite_hitter(tools, weights, defense, def_weights, _transforms, **_hitter_context)
         ceiling = compute_ceiling(
             pot_tools, weights, composite, accuracy=acc, work_ethic=wrk_ethic,
             defense=pot_defense, def_weights=def_weights, age=age or 25,
             ratings_scale=scale,
+            **({'transforms':_transforms} if _ppl_context else {}), **_hitter_context,
         )
         true_ceiling = compute_true_ceiling(
             pot_tools, weights, composite, accuracy=acc, work_ethic=wrk_ethic,
             defense=pot_defense, def_weights=def_weights,
+            **({'transforms':_transforms} if _ppl_context else {}), **_hitter_context,
         )
         offensive_ceiling = ceiling
         stf_l = stf_r = None
         composite_vs_l = compute_composite_hitter(
-            _hitter_side_tools(d, scale, tools, "L"), weights, defense, def_weights, _transforms)
+            _hitter_side_tools(d, scale, tools, "L"), weights, defense, def_weights, _transforms, **_hitter_context)
         composite_vs_r = compute_composite_hitter(
-            _hitter_side_tools(d, scale, tools, "R"), weights, defense, def_weights, _transforms)
+            _hitter_side_tools(d, scale, tools, "R"), weights, defense, def_weights, _transforms, **_hitter_context)
         park_fit = compute_batter_park_fit(tools, bats, weights, park) if park else None
         # Simple pure Contact/Gap/Power/Eye weighted averages — no defense,
         # speed, transforms, or recombination logic (see compute_batting_composite
@@ -660,6 +649,7 @@ def evaluate_row(d: dict, league_dir=None) -> dict | None:
     # contract-preference field exists anywhere in this export.
     _dem = (d.get("DEM") or "").strip()
     ask = _dem if _dem and _dem != "-" else None
+    unsignable = _parse_bonus_ask(_dem)[1] == 'unsignable'
     # Current contract — verified against a real draft-pool export (1,164
     # rows): SLR is the current annual salary ("$9 500 000"), "-" for the
     # ~99% of players (amateurs/minor leaguers) with no MLB deal. YL is
@@ -683,6 +673,57 @@ def evaluate_row(d: dict, league_dir=None) -> dict | None:
     on_waivers = any((d.get(c) or "-").strip() != "-" for c in ("Claim", "WAIV", "DFA"))
     platoon_gap, platoon_strong_side = _platoon_split(d, is_pitcher)
 
+    defensive_paths = {}
+    path_tags = []
+    if league_dir is not None and Path(league_dir).name.lower() == "ppl":
+        from statsplusplus.evaluation.defensive_paths import early_training_candidate
+        # Pitcher conversions still need their batting ceiling assessed.
+        bat_potential = batting_composite_pot
+        if is_pitcher:
+            bat_weights = tool_weights.get("hitter", DEFAULT_TOOL_WEIGHTS["hitter"]).get("COF", {})
+            bat_potential = compute_batting_composite(
+                _num_scaled(d.get("CON P"), scale), _num_scaled(d.get("GAP P"), scale),
+                _num_scaled(d.get("POW P"), scale), _num_scaled(d.get("EYE P"), scale),
+                bat_weights,
+            )
+        defensive_paths = _defensive_paths_from_export(d, scale, age, is_pitcher, bat_potential)
+        path_tags = [pos for pos in ("C", "SS", "CF")
+                     if defensive_paths.get(pos, {}).get("primary")
+                     and early_training_candidate(defensive_paths[pos])]
+
+    # Draft View is a presentation adapter, not a second evaluation model.
+    grade = lambda col: _num_scaled(d.get(col), scale)
+    draft_tools = ({'stf': [tools.get('stuff'), pot_tools.get('stuff')],
+                    'mov': [tools.get('movement'), pot_tools.get('movement')],
+                    'ctrl': [tools.get('control'), pot_tools.get('control')],
+                    'stm': stamina, 'vel': d.get('VELO'),
+                    'pitches': {col: grade(col + 'P') for col in _PITCH_COL_MAP}}
+                   if is_pitcher else
+                   {key: [grade(cur), grade(cur + ' P')]
+                    for key, cur in (('con', 'CON'), ('gap', 'GAP'), ('pow', 'POW'), ('eye', 'EYE'))})
+    draft_tools['spd'] = grade('SPE')
+    if is_pitcher:
+        draft_tools['num_pitches'] = sum((v or 0) >= 30 for v in draft_tools['pitches'].values())
+    outcome = None
+    if age is not None:
+        from prospect_value import career_outcome_probs
+        oc_level = 'aaa' if composite >= 45 else 'aa' if composite >= 35 else 'a' if composite >= 28 else 'a-short'
+        oc = career_outcome_probs(fv_grade, age, oc_level, role, ovr=composite, pot=true_ceiling)
+        if oc:
+            outcome = {'thresholds': oc.get('thresholds', {}), 'likely': oc.get('likely_range', [0, 0])}
+    draft = {
+        'pos': role_str if is_pitcher else (d.get('POS') or bucket),
+        'type': 'HS' if age is not None and age <= 18 else 'College',
+        'bats': bats, 'throws': (d.get('T') or '').strip()[:1].upper(),
+        'tools': draft_tools, 'outcome': outcome,
+        'defense': {pos: grade(pos + ' Pot') for pos in ('C', '1B', '2B', '3B', 'SS', 'LF', 'CF', 'RF')},
+        'field': {key: grade(col) for key, col in (('ifr', 'IF RNG'), ('ifa', 'IF ARM'),
+                  ('ofr', 'OF RNG'), ('ofa', 'OF ARM'), ('cblk', 'C ABI'), ('cfrm', 'C FRM'))},
+        'we': wrk_ethic, 'lead': lead, 'int': intel, 'loy': loy, 'greed': greed,
+        'batting_tools': {key: [grade(cur), grade(cur + ' P')]
+                         for key, cur in (('con', 'CON'), ('gap', 'GAP'), ('pow', 'POW'), ('eye', 'EYE'))},
+    }
+
     return {
         "pid": pid, "name": name, "age": age,
         "level": level_abbr, "bucket": role if is_pitcher else bucket,
@@ -695,7 +736,7 @@ def evaluate_row(d: dict, league_dir=None) -> dict | None:
         "specialist_score": spec_score, "specialist_label": spec_label,
         "park_fit": park_fit,
         "acc": acc, "org": org_name, "org_abbr": org_abbr,
-        "rule5_eligible": rule5_eligible, "ask": ask,
+        "rule5_eligible": rule5_eligible, "ask": ask, "unsignable": unsignable,
         "contract": contract, "contract_salary": contract_salary,
         "surplus": surplus, "peak_surplus": peak_surplus, "peak_age": peak_age,
         "current_year_surplus": current_year_surplus, "next_year_surplus": next_year_surplus,
@@ -705,8 +746,51 @@ def evaluate_row(d: dict, league_dir=None) -> dict | None:
         "is_free_agent": is_free_agent, "on_waivers": on_waivers,
         "platoon_gap": platoon_gap, "platoon_strong_side": platoon_strong_side,
         "personality_type": personality_type or "Never Scouted", "personality_class": personality_class,
+        "personality_evidence": type_info["evidence"], "personality_source": type_info["source"],
+        "personality_support": type_info["support"],
+        "personality_filter_concern": type_info["selection_concern"],
+        "personality_filter_reasons": type_info["selection_reasons"],
         "buffs": buffs, "concerns": concerns, "dev_good": dev_good, "dev_bad": dev_bad,
+        "defensive_paths": defensive_paths, "defensive_path_tags": path_tags,
+        "draft": draft,
     }
+
+
+def osa_ranks_for_players(results, league_dir=None):
+    """Resolve ID overrides and unique legacy names for an arbitrary upload."""
+    import json
+    ranks = {}
+    name_ranks = {}
+    if league_dir is not None:
+        path = Path(league_dir) / 'config' / 'osa_top200.json'
+        if path.exists():
+            try:
+                osa = json.loads(path.read_text())
+                ranks = osa.get('ranks_by_player_id', {})
+                name_ranks = {display_player_name(name).casefold(): i + 1
+                              for i, name in enumerate(osa.get('ranks', [])) if name}
+            except (ValueError, OSError):
+                pass
+    from collections import Counter
+    name_counts = Counter(display_player_name(p['name']).casefold() for p in results if p.get('name'))
+    resolved = {}
+    for player in results:
+        name = display_player_name(player.get('name')).casefold()
+        osa_rank = ranks.get(str(player['pid']))
+        if osa_rank is None and name_counts[name] == 1:
+            osa_rank = name_ranks.get(name)
+        if osa_rank is not None:
+            resolved[str(player['pid'])] = osa_rank
+    return resolved
+
+
+def annotate_upload_draft_ranks(results, team_count, league_dir=None):
+    """Rank the entire uploaded pool once; later display filters never rebase it."""
+    ranks = osa_ranks_for_players(results, league_dir)
+    ordered = sorted(results, key=lambda p: (-(p.get('surplus') or 0), -(p.get('fv') or 0)))
+    for rank, player in enumerate(ordered, 1):
+        player['draft'].update(rank=rank, model_round=(rank - 1) // max(1, team_count) + 1,
+                               osa_rank=ranks.get(str(player['pid'])))
 
 
 # ---------------------------------------------------------------------------

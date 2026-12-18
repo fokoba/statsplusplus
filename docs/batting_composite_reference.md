@@ -5,6 +5,16 @@ assistant-GM tool for two leagues: **ppl**, 20-80 ratings scale, and **emlb**, 1
 scale). Paste this into another Claude session to give it full, precise context on what the
 number means and how it's computed — no guessing required.
 
+## Current PPL model (1956)
+
+PPL now aligns all four-tool batting indices with the active tool-to-wOBA run model: **Contact 42.65%, Gap 14.61%, Power 30.00%, Eye 12.74%**. This applies equally to professional and amateur current/potential indices and vR/vL batting indices.
+
+Full PPL hitter composites use the calibrated run-space model: projected batting runs plus baserunning, fielding and positional runs. Professional split composites and custom uploads now use this same model rather than the older grade-space blend. Split composites remain tools-only; stored overall MLB composites may also blend observed production. Potential uses potential tools in the same environment, without guaranteed lab gains or a future-era multiplier. Other leagues retain their existing behavior.
+
+The weights are the best-supported current PPL calibration, not a claim of universal optimality. The 1954-to-1955 batting holdout favored the four-tool fit, but a single holdout does not validate every facet or future era. Historical 1956–1970 trends remain scenarios.
+
+The older weight tables and worked example below are archival and should not be used to reproduce current PPL values.
+
 ## What it is, in one sentence
 
 **Batting Composite = a weighted average of ONLY Contact, Gap, Power, and Eye** (the four core

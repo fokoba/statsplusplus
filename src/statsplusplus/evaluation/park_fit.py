@@ -33,6 +33,64 @@ def _clamp100(v: float) -> int:
     return int(max(-100, min(100, round(v))))
 
 
+def describe_home_park_effects(park: Optional[dict], bats: Optional[str] = None,
+                               *, is_pitcher: bool = False) -> Optional[dict]:
+    """Expose configured event factors, without inventing a WAR/$ conversion.
+
+    Factors describe home games versus a neutral park, not a player's total
+    production. Switch hitters retain both splits: their actual batting-side
+    exposure is unknown. Pitchers use the park-wide factor, not their own arm
+    hand (the split factors refer to the opposing batter's hand).
+    """
+    if not park:
+        return None
+    hand = (bats or '').upper()
+    sides = ('l', 'r') if hand == 'S' and not is_pitcher else (
+        (hand.lower(),) if hand in ('L', 'R') and not is_pitcher else ('',))
+
+    def delta(key, side=''):
+        value = park.get(f'{key}_{side}', park.get(key)) if side else park.get(key)
+        return (float(value) - 1) * 100 if value is not None else None
+
+    def fmt(value):
+        return ('+' if value > 0 else '−' if value < 0 else '') + f'{abs(value):.1f}%'
+
+    hr = [delta('hr', side) for side in sides]
+    known = [v for v in hr if v is not None]
+    if not known:
+        return None
+    if len(sides) == 2:
+        label = ' / '.join(f'{side.upper()} {fmt(v) if v is not None else "—"}'
+                           for side, v in zip(sides, hr))
+    else:
+        label = ('allowed ' if is_pitcher else '') + fmt(known[0])
+    # Mixed switch-hitter effects have no single favorable direction or sort
+    # value unless actual batting-side usage is known.
+    benefit = [-v if is_pitcher else v for v in known]
+    direction = ('pos' if all(v > 0 for v in benefit) else
+                 'neg' if all(v < 0 for v in benefit) else '')
+    details = []
+    for side in sides:
+        parts = []
+        for key, name in [('avg', 'AVG'), ('hr', 'HR'), ('doubles', '2B'), ('triples', '3B')]:
+            value = delta(key, side if key in ('avg', 'hr') else '')
+            if value is not None:
+                parts.append(f'{name} {fmt(value)}')
+        details.append((f'{side.upper()}HB: ' if side else '') + ', '.join(parts))
+    explanation = ('Park-wide factors for opposing hitters; batter-handedness mix is unknown. '
+                   if is_pitcher else 'Both batting sides shown; actual switch-hitter usage is unknown. '
+                   if hand == 'S' else 'Park-wide factors; batting hand is unknown. '
+                   if hand not in ('L', 'R') else '')
+    return {
+        'label': label, 'hr_pct': known[0] if len(sides) == 1 else None,
+        'class': direction,
+        'tooltip': (f'{park.get("park", "Home park")}: ' + '; '.join(details) + '. '
+                    + explanation + 'Home games versus a neutral park only; not a season-wide '
+                    'production, defensive-value, WAR or surplus adjustment. No extra dollar '
+                    'value has been added to Surplus or Profit/Loss.'),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Batters
 # ---------------------------------------------------------------------------
@@ -112,7 +170,7 @@ def compute_batter_park_fit(
         Integer -100..100, or None if there's not enough tool data to score.
         This is a RELATIVE/comparative score (100 = the best any player's
         profile could possibly do in this park) — not a dollar or % figure.
-        See compute_batter_park_value_pct() for a quantified version.
+        This score is not calibrated to production, WAR or dollars.
     """
     result = _batter_park_raw(tools, bats, weights, park)
     if result is None:
@@ -129,27 +187,12 @@ def compute_batter_park_value_pct(
     weights: dict[str, float],
     park: dict,
 ) -> Optional[float]:
-    """Estimated marginal %% swing in this batter's total production from
-    park fit, relative to a league-average hitter (tools at 50 in every
-    category) — a quantified counterpart to compute_batter_park_fit()'s
-    0-100 relative score, meant to convert directly into dollars.
+    """Legacy uncalibrated fit index (raw / 30), NOT a production percentage.
 
-    Same weighted category setup as compute_batter_park_fit() (so the two
-    always agree in sign and roughly in ranking), but this one isn't
-    normalized against a theoretical max-grade profile: dividing by 30 (the
-    full range from average(50) to max(80) on the 20-80 scale) means a
-    player who is fully maxed out and 100% weighted toward one category
-    converges to that category's exact real park-factor deviation — e.g. a
-    grade-80 pure power bat in a park with hr=1.10 nets +10.0% here, not an
-    arbitrary comparative score. An average hitter (all tools at 50) nets
-    0% — this measures the marginal park benefit of leaning into what the
-    park rewards, not the park's absolute effect on a league-average player.
-
-    Multiply the result by a projected value figure (e.g. Long-Term
-    Surplus) for a rough dollar estimate. Deliberately kept out of surplus/
-    bid figures themselves — this is a discovery signal on top of them, not
-    a correction folded into the core valuation.
-    """
+    Relative to grade-50 tools, not a neutral-park event projection. It omits
+    home/away exposure and has not been calibrated to runs or WAR. Never
+    multiply this index by net surplus or label the result added dollar value.
+    Use describe_home_park_effects for interpretable configured event factors."""
     result = _batter_park_raw(tools, bats, weights, park)
     if result is None:
         return None
@@ -219,7 +262,7 @@ def compute_pitcher_park_fit_from_stats(
 
     Returns a RELATIVE/comparative score (100 = one full standard "extreme"
     GB/BB profile, fully aligned with this park's largest factor) — not a
-    dollar or %% figure. See compute_pitcher_park_value_pct_from_stats().
+    dollar or percentage figure. It measures profile alignment, not absolute benefit.
     """
     result = _pitcher_park_raw_from_stats(gb_pct, k_pct, bb_pct, lg_gb_pct, lg_k_pct, lg_bb_pct, park)
     if result is None:
@@ -235,16 +278,10 @@ def compute_pitcher_park_value_pct_from_stats(
     lg_gb_pct: float, lg_k_pct: float, lg_bb_pct: float,
     park: dict,
 ) -> Optional[float]:
-    """Estimated marginal %% swing in this pitcher's value from park fit —
-    quantified counterpart to compute_pitcher_park_fit_from_stats(), same
-    relationship compute_batter_park_value_pct() has to its 0-100 score.
+    """Legacy uncalibrated observed-profile index (raw / .20).
 
-    Dividing by 0.20 (the "one full standard extreme" denominator that
-    scales the 0-100 fit score) means a pitcher at that full extreme,
-    fully aligned with the park, converges to the park's exact real hr/
-    overall factor deviation — same convergence property as the batter
-    version. Multiply by a projected value figure for a dollar estimate.
-    """
+    Not a measured percentage of production, WAR or value. Do not multiply
+    net surplus by this index. Retained for import compatibility only."""
     result = _pitcher_park_raw_from_stats(gb_pct, k_pct, bb_pct, lg_gb_pct, lg_k_pct, lg_bb_pct, park)
     if result is None:
         return None
@@ -290,15 +327,14 @@ def compute_pitcher_park_fit_from_tools(
     sample (a fresh upload, an amateur, a rookie) — Custom Upload always
     uses this path since an uploaded roster CSV has no game logs at all.
 
-    Movement stands in for groundball tendency (this league's own model
-    already ties higher Movement to more ground-ball contact), Control
+    Movement is a rough run-prevention proxy, NOT measured groundball tendency
+    (OOTP Movement combines HR avoidance and pitcher BABIP). Control
     stands in for command/walk avoidance, matched against the same park
     factors compute_pitcher_park_fit_from_stats() uses. No Stuff/strikeout
     term — without a real K rate there's nothing to dampen with, so Stuff
     is left out rather than guessed at.
 
-    Returns a RELATIVE/comparative score, not a dollar or %% figure — see
-    compute_pitcher_park_value_pct_from_tools().
+    Returns a rough RELATIVE/comparative score, not a production, WAR or dollar estimate.
     """
     result = _pitcher_park_raw_from_tools(tools, park)
     if result is None:
@@ -313,12 +349,10 @@ def compute_pitcher_park_value_pct_from_tools(
     tools: dict[str, float | int | None],
     park: dict,
 ) -> Optional[float]:
-    """Estimated marginal %% swing in this pitcher's value from park fit,
-    quantified counterpart to compute_pitcher_park_fit_from_tools() — same
-    relationship compute_batter_park_value_pct() has to its 0-100 score.
-    Dividing by 30 (grade-80 ceiling on the 20-80 scale) gives the same
-    "converges to the park's real factor deviation at max grade" property.
-    """
+    """Legacy uncalibrated scouting-profile index (raw / 30).
+
+    Movement/Control are rough fit proxies, not event rates. This index is
+    not a WAR or surplus percentage and must not be converted to dollars."""
     result = _pitcher_park_raw_from_tools(tools, park)
     if result is None:
         return None

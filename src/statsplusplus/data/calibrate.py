@@ -450,6 +450,10 @@ def _calibrate_tool_weights(conn, game_year, role_map):
         "run_space": run_space,
     }
 
+    if get_league_dir().name.lower() == 'ppl':
+        from statsplusplus.evaluation.run_environment import align_batting_weights
+        tool_weights = align_batting_weights(tool_weights)
+
     # Validate
     if not validate_tool_weights(tool_weights):
         print("Calibrated tool_weights failed validation — using defaults")

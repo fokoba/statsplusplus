@@ -1,0 +1,8 @@
+{% if rating_environment %}
+<details class="panel rating-environment-note" style="margin:10px 0;padding:10px 14px;font-size:12px">
+  <summary><strong>{{ rating_environment.year }} PPL ratings basis</strong> · Current, potential and split composites use the same league calibration</summary>
+  <p>Batting balance: {% for key,label in [('contact','Contact'),('gap','Gap'),('power','Power'),('eye','Eye')] %}{{ label }} {{ '%.1f'|format(100*rating_environment.shares[key]) }}%{% if not loop.last %} · {% endif %}{% endfor %}. These percentages describe the batting component, not the whole player.</p>
+  <p>Full hitter composites add calibrated baserunning, fielding and positional value. vR/vL composites use scouting tools only; overall MLB composites can also blend observed production. Potential uses potential tools in the same environment, without assuming successful training or future-era changes. Raw scouting grades remain unchanged.</p>
+  <p class="text-dim">Calibrated {{ rating_environment.calibration_date or 'date unavailable' }}. The best-supported PPL model is an estimate, not a guarantee that its weights are globally optimal.</p>
+</details>
+{% endif %}

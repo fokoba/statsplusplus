@@ -744,3 +744,34 @@ class TestEndToEndCalibrationPipeline:
                 (league_dir / "config" / "league_settings.json").read_text()
             )
             assert settings_read["use_custom_scores"] is False
+
+
+@pytest.mark.parametrize("dh_rule,expected_two_way", [("No DH", {202}), ("Universal DH", {201,202})])
+def test_batch_two_way_detection_uses_own_league_dh_rule(tmp_path,monkeypatch,dh_rule,expected_two_way):
+    """A no-DH starter's routine batting workload must not suppress SP corrections."""
+    from statsplusplus.evaluation import war
+    conn=_create_db();_seed_team(conn)
+    for pid,ab in [(201,134),(202,300)]:
+        _seed_pitcher(conn,player_id=pid,snapshot_date='1956-03-13',cntct=20,pow=20)
+        _insert(conn,'batting_stats',player_id=pid,year=1955,team_id=1,split_id=1,
+                ab=ab,pa=ab+10,h=20,bb=10,war=0)
+        _insert(conn,'pitching_stats',player_id=pid,year=1955,team_id=1,split_id=1,
+                ip=300,outs=900,gs=35,g=35,era=2.2,er=73,k=250,bb=50,hra=12,war=10)
+    conn.commit()
+    ld=_create_league_dir_with_averages(str(tmp_path/'ppl'))
+    (ld/'config'/'state.json').write_text(json.dumps({'game_date':'1956-03-13','year':1956}))
+    (ld/'config'/'league_settings.json').write_text(json.dumps({'dh_rule':dh_rule,'ratings_scale':'20-80'}))
+    original=war.load_stat_history;observed=[]
+    def load_history(*args,**kwargs):
+        result=original(*args,**kwargs)
+        observed.append((kwargs.get('dh_rule'),result[2]))
+        return result
+    monkeypatch.setattr(war,'load_stat_history',load_history)
+    run(league_dir=ld,conn=conn)
+    assert observed==[(dh_rule,expected_two_way)]
+    rows={r['player_id']:r for r in conn.execute('SELECT * FROM ratings')}
+    assert (rows[201]['secondary_composite'] is not None)==(201 in expected_two_way)
+    assert rows[202]['secondary_composite'] is not None
+    if dh_rule=='No DH':
+        assert rows[201]['offensive_grade']==rows[201]['tool_only_score']
+    conn.close()

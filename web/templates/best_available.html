@@ -54,11 +54,11 @@
     <label><input type="radio" name="roster-view" value="mlb" {% if roster_view == 'mlb' %}checked{% endif %} onchange="scoutSetRoster(this)"> My MLB Team</label>
     <label><input type="radio" name="roster-view" value="org" {% if roster_view == 'org' %}checked{% endif %} onchange="scoutSetRoster(this)"> My Whole Org</label>
   </div>
-  <label style="font-size:13px" title="Dims rows whose personality Type is Selfish, Outspoken, Unmotivated, or Disruptive.">
+  <label style="font-size:13px" title="Dims confirmed negative types or supported negative-family trait combinations. Development traits are separate.">
     <input type="checkbox" id="negpers-filter" onchange="filterPers()">
     Dim bad personalities
   </label>
-  <label style="font-size:13px" title="Bolds rows whose personality Type is Fan Fav, Sparkplug, Captain, Humble, or Prankster.">
+  <label style="font-size:13px" title="Highlights confirmed positive types and supported Sparkplug inference; tentative Captain is informational only.">
     <input type="checkbox" id="pospers-filter" onchange="filterPers()">
     Show positive personalities
   </label>
@@ -114,7 +114,7 @@
           {{ p.surplus if p.surplus is not none else '-' }}
         </td>
         <td>{{ p.acc or '-' }}</td>
-        <td class="pers-type-col"><span class="ptype-{{ p.personality_type_class }}" style="font-size:11px">{{ p.personality_type }}</span></td>
+        <td class="pers-type-col"><span class="ptype-{{ p.personality_type_class }}" title="{{ p.personality_evidence|default('') }}" style="font-size:11px">{{ p.personality_type }}</span></td>
         <td class="pers-type-col pers-notes" style="font-size:11px">
           {%- if p.buffs %}<span class="buff">{{ p.buffs|join(", ") }}</span>{% endif -%}
           {%- if p.concerns %}<span class="concern">{{ p.concerns|join(", ") }}</span>{% endif -%}

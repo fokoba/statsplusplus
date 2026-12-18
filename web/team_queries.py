@@ -4,6 +4,8 @@ Note: query functions use sqlite3.Row access. Integer indexing (r[0]) is used
 for compactness in many functions; named access (r["col"]) works equally well.
 """
 
+from position_queries import with_position_eligibility
+
 import os, sys
 from collections import defaultdict
 
@@ -690,6 +692,7 @@ def get_roster(team_id=None):
     return hitters, pitchers
 
 
+@with_position_eligibility
 def get_roster_hitters(team_id=None):
     """Hitters with all 3 splits for the roster Hitters tab.
     Includes two-way players (pitchers with PA >= 30)."""
@@ -880,6 +883,7 @@ def get_roster_hitters(team_id=None):
     return result
 
 
+@with_position_eligibility
 def get_roster_pitchers(team_id=None):
     """Pitchers with all 3 splits for the roster Pitchers tab."""
     state = _get_state()
@@ -1293,163 +1297,19 @@ def get_cut_candidates(team_id=None):
 
 # Personality trait -> {value: (kind, label)}. "kind" is "buff" or "concern".
 # Greed is inverted vs. the others: high greed is the concern, low is the buff.
-# This "Notes" column is purely informational text now — it no longer drives
-# any dimming/highlighting decision (see _personality_type_info below, which
-# owns that job via OOTP's own "Type" personality archetype instead).
-_TRAIT_NOTES = {
-    "wrk_ethic":    {"H": ("buff", "Hard Worker"), "L": ("concern", "Low Work Ethic")},
-    "int_":         {"H": ("buff", "High IQ"), "L": ("concern", "Low IQ")},
-    "lead":         {"H": ("buff", "Leader"), "L": ("concern", "Low Leadership")},
-    "loy":          {"H": ("buff", "Loyal"), "L": ("concern", "Low Loyalty")},
-    "greed":        {"H": ("concern", "Greedy"), "L": ("buff", "Not Greedy")},
-    "adaptability": {"H": ("buff", "Adaptable"), "L": ("concern", "Low Adaptability")},
-}
+# One DB-free policy shared with custom uploads and every roster query.
+from statsplusplus.evaluation.personality import (
+    POSITIVE_TYPES as _PERSONALITY_TYPE_POSITIVE,
+    NEGATIVE_TYPES as _PERSONALITY_TYPE_NEGATIVE,
+    infer_personality_type as _infer_personality_type,
+    personality_type_info as _personality_type_info,
+    trait_notes as _shared_trait_notes,
+    development_flags as _development_flags,
+)
 
 
 def _personality_notes(intel, wrk_ethic, lead, loy, greed, adaptability=None):
-    """Return (buffs, concerns) label lists from the six personality traits.
-
-    Purely informational — displayed in the "Personality Notes" column,
-    separate from (and no longer driving) the dim/highlight decision, which
-    is owned by _personality_type_info() instead.
-    """
-    buffs, concerns = [], []
-    for field, value in (("wrk_ethic", wrk_ethic), ("int_", intel),
-                         ("lead", lead), ("loy", loy), ("greed", greed),
-                         ("adaptability", adaptability)):
-        note = _TRAIT_NOTES.get(field, {}).get(value)
-        if not note:
-            continue
-        kind, label = note
-        (buffs if kind == "buff" else concerns).append(label)
-    return buffs, concerns
-
-
-# OOTP's "Type" column — personality archetype, distinct from the WE/INT/
-# Lead/Loy/Greed trait ratings above. This is now the sole driver of
-# dim-negative/highlight-positive-personality across the site (replacing
-# the old trait-concern-based dimming) — confirmed against real exports:
-# Unknown, Normal, Sparkplug, Humble, Captain, Selfish, Outspoken,
-# Unmotivated, Prankster, Fan Fav, Disruptive.
-_PERSONALITY_TYPE_POSITIVE = {"Fan Fav", "Sparkplug", "Captain", "Humble", "Prankster"}
-_PERSONALITY_TYPE_NEGATIVE = {"Selfish", "Outspoken", "Unmotivated", "Disruptive"}
-
-
-# Trait-combo inference for players OOTP hasn't assigned a real Type to yet
-# (blank/"Never Scouted" or in-game "Unknown") — most valuable for 16-20
-# year olds who haven't been scouted long enough for a Type to pop, even
-# though the underlying traits driving it are already visible. A real
-# OOTP-assigned Type always wins over inference; this only fills the gap
-# when there isn't one yet.
-#
-# Rules + confidence tiers below are measured, not guessed: mined against
-# every player across both PPL and eMLB with a real confirmed OOTP Type and
-# fully-scouted traits, checked 2026-09-17 (re-checked same day against
-# 7,228 players after fixing a real data-pipeline bug — see note below).
-# For each rule, "precision" = P(real Type == target | traits match this
-# rule) in that dataset, and "recall" = P(traits match this rule | real
-# Type == target). Outspoken has NO rule here because nothing beat a coin
-# flip (best combo found: <50% precision) — it appears to be close to
-# random with respect to these six traits, so guessing at it would just be
-# noise dressed up as a signal.
-#
-# CORRECTION 2026-09-17: the original mining run undercounted Disruptive
-# (only 46 confirmed players) because import_fa_asking_prices() silently
-# dropped the Type/Adaptability columns from every free-agent CSV export —
-# a released/unsigned player never appears in the roster export that DOES
-# capture Type, so his personality data was lost entirely. Caught when
-# Forrest flagged that the game was confirming Armando Peraza (a free
-# agent) as Disruptive with Low Work Ethic + Low Leadership + Low Loyalty —
-# exactly the original pre-this-session rule — while this app still showed
-# him as unscouted. Fixed in custom_upload.py's import_fa_asking_prices()
-# to persist Type/Adaptability the same way the roster importer does, and
-# backfilled both leagues from the current FA exports (PPL: 5,217 -> 5,826
-# confirmed-Type players; eMLB: 8,724 -> 10,062). Re-running the mining
-# query against the corrected data (58 confirmed Disruptive, up from 46)
-# reproduced the *exact* original rule as the actual best one:
-#   Disruptive: Work Ethic=L, Leadership=L, Loyalty=L
-#     -> 58/147 = 39% precision, but 100% RECALL — every single confirmed
-#        Disruptive player in the dataset satisfies this combo. Disruptive
-#        is rare (~0.8% base rate), so 39% precision is actually a ~49x
-#        lift over guessing; precision alone undersold it. Kept as "Low"
-#        confidence (39% still means most matches aren't Disruptive) but
-#        this is a necessary-condition flag worth surfacing early, not a
-#        weak guess — restoring the original rule that inspired this
-#        feature in the first place.
-#
-#   Unmotivated: Work Ethic=L, Baseball IQ=L, Adaptability=L
-#     -> 110/145 = 76% precision (High), 44% recall.
-#   Selfish: Leadership=L, Loyalty=L, Greed=H
-#     -> 226/314 = 72% precision (Medium), and catches 100% of every
-#        confirmed Selfish player in the dataset (full recall).
-#
-# Same mining run also covered the 5 positive Types. Two clear the bar:
-#   Sparkplug: Work Ethic=H, Greed=N, Adaptability=H
-#     -> 310/489 = 63% precision (Medium), 76% recall.
-#   Captain: Work Ethic=H, Leadership=H, Adaptability=N
-#     -> 102/211 = 48% precision (Low), 44% recall.
-# Humble, Prankster, and Fan Fav have NO rule here — best combos found for
-# each topped out well under 50% precision, so none of them show any real
-# trait signature in this data; guessing would just be noise.
-#
-# Checked in this order (most confident first, negative before positive at
-# the same tier since a personality "concern" is more actionable), except
-# Disruptive is checked ahead of Selfish's small overlap zone (Work
-# Ethic=L, Leadership=L, Loyalty=L, Greed=H matches both rules; of those,
-# 43 are actually Disruptive vs 36 Selfish) so a player matching both rules
-# gets the outcome that's actually more common in that overlap.
-def _infer_personality_type(wrk_ethic, lead, loy, greed, intel=None, adaptability=None):
-    if wrk_ethic == "L" and intel == "L" and adaptability == "L":
-        return {"label": "Likely Unmotivated (High confidence)", "class": "neg"}
-    if wrk_ethic == "L" and lead == "L" and loy == "L":
-        return {"label": "Likely Disruptive (Low confidence)", "class": "neg"}
-    if lead == "L" and loy == "L" and greed == "H":
-        return {"label": "Likely Selfish (Medium confidence)", "class": "neg"}
-    if wrk_ethic == "H" and greed == "N" and adaptability == "H":
-        return {"label": "Likely Sparkplug (Medium confidence)", "class": "pos"}
-    if wrk_ethic == "H" and lead == "H" and adaptability == "N":
-        return {"label": "Likely Captain (Low confidence)", "class": "pos"}
-    return None
-
-
-def _personality_type_info(ptype, wrk_ethic=None, lead=None, loy=None, greed=None, intel=None, adaptability=None):
-    """Classify a raw personality_type value for display + dim/highlight.
-
-    Returns {"label", "class"} where class is one of:
-      "pos"       - positive archetype (bold/highlight candidate)
-      "neg"       - negative archetype (dim candidate) — real Type or
-                    trait-combo inference (see _infer_personality_type)
-      "neutral"   - "Normal", genuinely no personality quirk
-      "unknown"   - OOTP itself hasn't determined a type yet, and traits
-                    don't match an inference rule either
-      "unscouted" - this app has never synced a Type for this player at all
-                    (NULL/blank — distinct from OOTP's own "Unknown", since
-                    once a CSV sync covers them we'll know which it is),
-                    and traits don't match an inference rule either
-    """
-    if ptype and ptype != "Unknown":
-        if ptype == "Normal":
-            return {"label": "Normal", "class": "neutral"}
-        if ptype in _PERSONALITY_TYPE_POSITIVE:
-            return {"label": ptype, "class": "pos"}
-        if ptype in _PERSONALITY_TYPE_NEGATIVE:
-            return {"label": ptype, "class": "neg"}
-        return {"label": ptype, "class": "neutral"}
-
-    inferred = _infer_personality_type(wrk_ethic, lead, loy, greed, intel, adaptability)
-    if inferred:
-        return inferred
-    if not ptype:
-        return {"label": "Never Scouted", "class": "unscouted"}
-    return {"label": "Unknown", "class": "unknown"}
-
-
-def _development_flags(wrk_ethic, intel, adaptability):
-    """(good, bad) booleans for the "development" checkboxes — any of Work
-    Ethic/Baseball IQ/Adaptability at H makes it "good", any at L makes it
-    "bad" (both can be true at once for a mixed profile)."""
-    values = (wrk_ethic, intel, adaptability)
-    return ("H" in values, "L" in values)
+    return _shared_trait_notes(wrk_ethic,intel,lead,loy,greed,adaptability)
 
 
 # Mirrors the draft board's confidencePill()/_horizonFlag() (league.html) —
@@ -1467,7 +1327,7 @@ _LONG_HORIZON_LEVEL_KEYS = {"a-short", "usl", "dsl", "intl", "rookie"}
 _LEVEL_INT_TO_KEY = {0: "draft", 2: "aaa", 3: "aa", 4: "a", 5: "a-short", 6: "usl", 8: "intl", 10: "draft", 11: "draft"}
 
 
-def confidence_tier(risk, acc, has_personality_concern):
+def confidence_tier(risk, acc, has_personality_concern, development_concern=False):
     """Same A-F combined-confidence grade as the draft board, computed
     server-side. Returns {"tier", "score", "reasons"}."""
     score = 100
@@ -1480,9 +1340,10 @@ def confidence_tier(risk, acc, has_personality_concern):
     if acc_pen:
         score -= acc_pen
         reasons.append(f"Scouting Acc {acc or '?'} (-{acc_pen})")
-    if has_personality_concern:
+    if has_personality_concern or development_concern:
         score -= 15
-        reasons.append("Makeup concern (-15)")
+        reason = 'Personality and development flags' if has_personality_concern and development_concern else 'Personality flag' if has_personality_concern else 'Development trait flag'
+        reasons.append(reason+' (-15)')
     score = max(0, min(100, score))
     tier = "A" if score >= 85 else "B" if score >= 70 else "C" if score >= 50 else "D" if score >= 30 else "F"
     return {"tier": tier, "score": score, "reasons": reasons}
@@ -1512,6 +1373,10 @@ def _personality_fields(intel, wrk_ethic, lead, loy, greed, adaptability, ptype)
     return {
         "buffs": buffs, "concerns": concerns,
         "personality_type": type_info["label"], "personality_type_class": type_info["class"],
+        "personality_evidence": type_info["evidence"], "personality_source": type_info["source"],
+        "personality_support": type_info["support"],
+        "personality_filter_concern": type_info["selection_concern"],
+        "personality_filter_reasons": type_info["selection_reasons"],
         "dev_good": dev_good, "dev_bad": dev_bad,
     }
 
@@ -1616,7 +1481,8 @@ def _fit_position(bucket, weak_positions):
 # at module level — scouting_queries already imports several names from
 # this module, so a module-level import back would be circular.
 _ADD_COMPOSITE_DEF_BUCKET = {"C": "C", "SS": "SS", "2B": "2B", "3B": "3B",
-                             "CF": "CF", "LF": "COF_LF", "RF": "COF_RF"}
+                             "CF": "CF", "LF": "COF_LF", "RF": "COF_RF",
+                             "COF": "COF_LF", "OF": "COF_LF"}
 
 
 def _add_candidate_vr_vl_def(ratings_scale, hitter_weights_by_bucket, bucket, fit,
@@ -1624,7 +1490,7 @@ def _add_candidate_vr_vl_def(ratings_scale, hitter_weights_by_bucket, bucket, fi
                               speed, steal, stl_rt,
                               c_frm, c_blk, c_arm, ifr, ife, ifa, tdp, ofr, ofe, ofa,
                               c, first_b, second_b, third_b, ss, lf, cf, rf,
-                              transforms=None):
+                              transforms=None, rating_context=None, age=None, level=None, base_tools=None):
     """vR/vL composite (same compute_composite_hitter blend Best Available/
     Defense use) plus a raw Def Rating at the "Fits At" position — only
     computed when a fit position exists at all, since Def Rating is
@@ -1644,12 +1510,16 @@ def _add_candidate_vr_vl_def(ratings_scale, hitter_weights_by_bucket, bucket, fi
     from statsplusplus.evaluation.constants import DEFENSIVE_WEIGHTS
 
     weights = hitter_weights_by_bucket.get(bucket, hitter_weights_by_bucket.get("COF", {}))
-    _base = {"speed": _normc2(speed, ratings_scale), "steal": _normc2(steal, ratings_scale),
+    _base = {**(base_tools or {}), "speed": _normc2(speed, ratings_scale), "steal": _normc2(steal, ratings_scale),
               "stl_rt": _normc2(stl_rt, ratings_scale)}
     vr_tools = {**_base, "contact": _normc2(cntct_r, ratings_scale), "gap": _normc2(gap_r, ratings_scale),
                 "power": _normc2(pow_r, ratings_scale), "eye": _normc2(eye_r, ratings_scale)}
     vl_tools = {**_base, "contact": _normc2(cntct_l, ratings_scale), "gap": _normc2(gap_l, ratings_scale),
                 "power": _normc2(pow_l, ratings_scale), "eye": _normc2(eye_l, ratings_scale)}
+    for tools in (vr_tools,vl_tools):
+        for key in ('contact','gap','power','eye'):
+            if tools[key] is None and base_tools:
+                tools[key] = base_tools.get(key)
     def_bucket = _ADD_COMPOSITE_DEF_BUCKET.get(bucket)
     if def_bucket:
         def_weights = DEFENSIVE_WEIGHTS.get(def_bucket, {})
@@ -1661,8 +1531,9 @@ def _add_candidate_vr_vl_def(ratings_scale, hitter_weights_by_bucket, bucket, fi
     else:
         def_weights, defense = {}, {}
     try:
-        vr = compute_composite_hitter(vr_tools, weights, defense, def_weights, transforms)
-        vl = compute_composite_hitter(vl_tools, weights, defense, def_weights, transforms)
+        context = rating_context.hitter_kwargs(bucket, age=age, level=level) if rating_context else {}
+        vr = compute_composite_hitter(vr_tools, weights, defense, def_weights, transforms, **context)
+        vl = compute_composite_hitter(vl_tools, weights, defense, def_weights, transforms, **context)
     except Exception:
         vr = vl = None
 
@@ -1713,6 +1584,7 @@ def _add_candidate_pitcher_vr_vl(ratings_scale, pitcher_weights, role,
     return vr, vl
 
 
+@with_position_eligibility
 def get_waiver_candidates(team_id=None):
     """Players currently on waivers, excluding this org's own players.
 
@@ -1752,9 +1624,8 @@ def get_waiver_candidates(team_id=None):
 
     from statsplusplus.config.ratings import norm_continuous as _normc
     from statsplusplus.evaluation.park_fit import (
-        load_park_factors, compute_batter_park_fit, compute_batter_park_value_pct,
+        load_park_factors, describe_home_park_effects, compute_batter_park_fit,
         compute_pitcher_park_fit_from_stats, compute_pitcher_park_fit_from_tools,
-        compute_pitcher_park_value_pct_from_stats, compute_pitcher_park_value_pct_from_tools,
     )
     ratings_scale = get_cfg().ratings_scale
     park = load_park_factors(get_cfg().league_dir)
@@ -1768,6 +1639,8 @@ def get_waiver_candidates(team_id=None):
     pitcher_weights = _all_weights.get("pitcher", {})
     _transforms = _all_weights.get("tool_transforms", {}) or {}
     hitter_transforms = _transforms.get("hitter")
+    from statsplusplus.evaluation.run_environment import load_rating_context
+    _rating_context = load_rating_context(get_cfg().league_dir, _all_weights)
 
     # Same real-observed-vs-tools-proxy fallback as get_free_agent_candidates()
     # — home park fit for any waiver-wire pitcher with a real track record.
@@ -1779,7 +1652,7 @@ def get_waiver_candidates(team_id=None):
         pid_qs = ",".join("?" * len(pitcher_pids))
         for row in conn.execute(
             f"SELECT player_id, SUM(gb), SUM(fb), SUM(k), SUM(bb), SUM(bf) "
-            f"FROM pitching_stats WHERE player_id IN ({pid_qs}) GROUP BY player_id",
+            f"FROM pitching_stats WHERE split_id=1 AND player_id IN ({pid_qs}) GROUP BY player_id",
             pitcher_pids,
         ).fetchall():
             p_pid, s_gb, s_fb, s_k, s_bb, s_bf = row
@@ -1789,7 +1662,7 @@ def get_waiver_candidates(team_id=None):
                     "k_pct": s_k / s_bf, "bb_pct": s_bb / s_bf,
                 }
         lg = conn.execute(
-            "SELECT SUM(gb), SUM(fb), SUM(k), SUM(bb), SUM(bf) FROM mlb_pitching_stats"
+            "SELECT SUM(gb), SUM(fb), SUM(k), SUM(bb), SUM(bf) FROM mlb_pitching_stats WHERE split_id=1"
         ).fetchone()
         if lg and lg[4]:
             lg_gb, lg_fb, lg_k, lg_bb, lg_bf = lg
@@ -1841,7 +1714,7 @@ def get_waiver_candidates(team_id=None):
                 speed, steal, stl_rt,
                 c_frm, c_blk, c_arm, ifr, ife, ifa, tdp, ofr, ofe, ofa,
                 def_c, def_1b, def_2b, def_3b, def_ss, def_lf, def_cf, def_rf,
-                hitter_transforms)
+                hitter_transforms, rating_context=_rating_context, age=age, level=level, base_tools=_tools)
             # Simple pure Contact/Gap/Power/Eye weighted average (no
             # defense/speed/transforms) — separate & simpler than
             # vr_composite/vl_composite above.
@@ -1873,8 +1746,6 @@ def get_waiver_candidates(team_id=None):
             _park_tools = _tools
 
         park_fit = None
-        park_value = None
-        _value_pct = None
         if park:
             if is_pitcher:
                 obs = pitcher_stats.get(pid)
@@ -1882,20 +1753,12 @@ def get_waiver_candidates(team_id=None):
                     park_fit = compute_pitcher_park_fit_from_stats(
                         obs["gb_pct"], obs["k_pct"], obs["bb_pct"],
                         lg_gb_pct, lg_k_pct, lg_bb_pct, park)
-                    _value_pct = compute_pitcher_park_value_pct_from_stats(
-                        obs["gb_pct"], obs["k_pct"], obs["bb_pct"],
-                        lg_gb_pct, lg_k_pct, lg_bb_pct, park)
                 else:
                     park_fit = compute_pitcher_park_fit_from_tools(_park_tools, park)
-                    _value_pct = compute_pitcher_park_value_pct_from_tools(_park_tools, park)
             else:
                 _hw = hitter_weights_by_bucket.get(bucket, hitter_weights_by_bucket.get("COF", {}))
                 park_fit = compute_batter_park_fit(_park_tools, bats, _hw, park)
-                _value_pct = compute_batter_park_value_pct(_park_tools, bats, _hw, park)
 
-            _park_val_basis = surplus_raw if surplus_raw is not None else prospect_surplus_raw
-            if _value_pct is not None and _park_val_basis is not None:
-                park_value = round((_park_val_basis * _value_pct) / _money_divisor(), 1)
 
         # Waiver-wire players are established, currently-rostered MLB players
         # (real contracts) — prospect_fv has no row for them at all (that
@@ -1930,7 +1793,7 @@ def get_waiver_candidates(team_id=None):
             "fit": _fit,
             "vr_composite": vr_composite, "vl_composite": vl_composite, "def_rating": def_rating,
             "bat_ovr": bat_ovr, "bat_pot": bat_pot, "bat_vr": bat_vr, "bat_vl": bat_vl,
-            "park_fit": park_fit, "park_value": park_value,
+            "park_fit": park_fit, "park_effects": describe_home_park_effects(park, bats, is_pitcher=is_pitcher),
             "surplus": round((surplus_raw if surplus_raw is not None else prospect_surplus_raw) / _money_divisor(), 1)
                        if (surplus_raw is not None or prospect_surplus_raw is not None) else None,
             "peak_surplus": _peak_surplus(_fv_for_horizons, age, level_disp, bucket, ovr=comp, pot=potential),
@@ -1996,6 +1859,7 @@ def _recommended_intl_bid(surplus_raw, acc):
     return round((surplus_raw * _INTL_BID_FRACTION * mult) / _money_divisor(), 1)
 
 
+@with_position_eligibility
 def get_free_agent_candidates(team_id=None):
     """Top 5% of free-agent hitters and top 5% of free-agent pitchers
     league-wide, by current Ovr (composite_score), plus a separate top 5%
@@ -2078,9 +1942,8 @@ def get_free_agent_candidates(team_id=None):
     from statsplusplus.config.ratings import norm_continuous as _normc
     from statsplusplus.evaluation.composite import compute_specialist_score, specialist_label as _spec_label
     from statsplusplus.evaluation.park_fit import (
-        load_park_factors, compute_batter_park_fit, compute_batter_park_value_pct,
+        load_park_factors, describe_home_park_effects, compute_batter_park_fit,
         compute_pitcher_park_fit_from_stats, compute_pitcher_park_fit_from_tools,
-        compute_pitcher_park_value_pct_from_stats, compute_pitcher_park_value_pct_from_tools,
     )
     ratings_scale = get_cfg().ratings_scale
     park = load_park_factors(get_cfg().league_dir)
@@ -2090,6 +1953,8 @@ def get_free_agent_candidates(team_id=None):
     pitcher_weights = _all_weights.get("pitcher", {})
     _transforms = _all_weights.get("tool_transforms", {}) or {}
     hitter_transforms = _transforms.get("hitter")
+    from statsplusplus.evaluation.run_environment import load_rating_context
+    _rating_context = load_rating_context(get_cfg().league_dir, _all_weights)
 
     # Real observed GB%/K%/BB% (all levels, career-to-date) for every free
     # agent pitcher in this pool — preferred over the scouting-tool proxy
@@ -2104,7 +1969,7 @@ def get_free_agent_candidates(team_id=None):
         pid_qs = ",".join("?" * len(pitcher_pids))
         for row in conn.execute(
             f"SELECT player_id, SUM(gb), SUM(fb), SUM(k), SUM(bb), SUM(bf) "
-            f"FROM pitching_stats WHERE player_id IN ({pid_qs}) GROUP BY player_id",
+            f"FROM pitching_stats WHERE split_id=1 AND player_id IN ({pid_qs}) GROUP BY player_id",
             pitcher_pids,
         ).fetchall():
             p_pid, s_gb, s_fb, s_k, s_bb, s_bf = row
@@ -2114,7 +1979,7 @@ def get_free_agent_candidates(team_id=None):
                     "k_pct": s_k / s_bf, "bb_pct": s_bb / s_bf,
                 }
         lg = conn.execute(
-            "SELECT SUM(gb), SUM(fb), SUM(k), SUM(bb), SUM(bf) FROM mlb_pitching_stats"
+            "SELECT SUM(gb), SUM(fb), SUM(k), SUM(bb), SUM(bf) FROM mlb_pitching_stats WHERE split_id=1"
         ).fetchone()
         if lg and lg[4]:
             lg_gb, lg_fb, lg_k, lg_bb, lg_bf = lg
@@ -2166,7 +2031,7 @@ def get_free_agent_candidates(team_id=None):
                 speed, steal, stl_rt,
                 c_frm, c_blk, c_arm, ifr, ife, ifa, tdp, ofr, ofe, ofa,
                 def_c, def_1b, def_2b, def_3b, def_ss, def_lf, def_cf, def_rf,
-                hitter_transforms)
+                hitter_transforms, rating_context=_rating_context, age=age, level=level, base_tools=_tools)
             _bw = hitter_weights_by_bucket.get(bucket, hitter_weights_by_bucket.get("COF", {}))
             bat_ovr = compute_batting_composite(
                 _normc(cntct, ratings_scale), _normc(gap, ratings_scale),
@@ -2198,8 +2063,6 @@ def get_free_agent_candidates(team_id=None):
             _park_tools = _tools
 
         park_fit = None
-        park_value = None
-        _value_pct = None
         if park:
             if is_pitcher:
                 obs = pitcher_stats.get(pid)
@@ -2207,24 +2070,11 @@ def get_free_agent_candidates(team_id=None):
                     park_fit = compute_pitcher_park_fit_from_stats(
                         obs["gb_pct"], obs["k_pct"], obs["bb_pct"],
                         lg_gb_pct, lg_k_pct, lg_bb_pct, park)
-                    _value_pct = compute_pitcher_park_value_pct_from_stats(
-                        obs["gb_pct"], obs["k_pct"], obs["bb_pct"],
-                        lg_gb_pct, lg_k_pct, lg_bb_pct, park)
                 else:
                     park_fit = compute_pitcher_park_fit_from_tools(_park_tools, park)
-                    _value_pct = compute_pitcher_park_value_pct_from_tools(_park_tools, park)
             else:
                 _hw = hitter_weights_by_bucket.get(bucket, hitter_weights_by_bucket.get("COF", {}))
                 park_fit = compute_batter_park_fit(_park_tools, bats, _hw, park)
-                _value_pct = compute_batter_park_value_pct(_park_tools, bats, _hw, park)
-
-            # surplus_raw can be a genuine 0 (a real, below-replacement
-            # valuation) — must check "is not None" rather than truthiness,
-            # or a legitimate $0.0 park value silently renders blank instead
-            # (this is exactly what happened before this fix).
-            _park_val_basis = surplus_raw if surplus_raw is not None else prospect_surplus_raw
-            if _value_pct is not None and _park_val_basis is not None:
-                park_value = round((_park_val_basis * _value_pct) / _money_divisor(), 1)
 
         # Established MLB free agents (a released veteran, say) have no
         # prospect_fv row (that table is prospects/FAs/rookie-eligible by FV,
@@ -2252,7 +2102,7 @@ def get_free_agent_candidates(team_id=None):
             "current_year_surplus": _cur_s, "next_year_surplus": _next_s, "three_year_surplus": _three_s,
             "ask": ask_raw or "MiLC",
             "specialist_score": spec_score, "specialist_label": _spec_label(spec_score),
-            "park_fit": park_fit, "park_value": park_value,
+            "park_fit": park_fit, "park_effects": describe_home_park_effects(park, bats, is_pitcher=is_pitcher),
         }
         if age is not None and age <= _INTL_FA_AGE_MAX:
             if _intl_bids_enabled:
@@ -2327,6 +2177,7 @@ def get_free_agent_candidates(team_id=None):
             "draft_pool_excluded": draft_pool_excluded, "signable_pool": signable_pool}
 
 
+@with_position_eligibility
 def get_farm(team_id=None, limit=None, sub40=False):
     """Farm system players who meaningfully contribute to farm surplus —
     age <= 25 (this app's standard prospect cutoff) and FV >= 40 (same
@@ -2376,13 +2227,14 @@ def get_farm(team_id=None, limit=None, sub40=False):
     out = []
     for i, r in enumerate(rows):
         pers = _personality_fields(r[21], r[22], r[23], r[24], r[25], r[26], r[27])
-        conf = confidence_tier(r[11], r[20], pers["personality_type_class"] == "neg" or bool(pers["concerns"]))
+        conf = confidence_tier(r[11], r[20], pers["personality_type_class"] == "neg", pers["dev_bad"])
         out.append({"rank": i + 1, "name": r[0], "age": r[1],
              "level": level_map().get(str(r[2]), str(r[2])),
              "fv": r[3], "fv_str": r[4],
              "bucket": _display_pos(r[5], r[8]),
              "pos_order": pos_order().get(_display_pos(r[5], r[8]), 99),
              "surplus": round(r[6] / _money_divisor(), 1) if r[6] else 0,
+             "surplus_raw": r[6] or 0,
              "pid": r[7],
              "composite_score": r[9], "ceiling_score": r[10],
              "risk": r[11], "risk_note": risk_note, "dev": _dev_cell(r, 12),
@@ -2390,6 +2242,7 @@ def get_farm(team_id=None, limit=None, sub40=False):
     return out
 
 
+@with_position_eligibility
 def get_intl_complex(team_id=None):
     """International Complex roster — unlike AAA/AA/A/etc, OOTP gives this
     level no affiliate team of its own; its players just sit directly on
@@ -3215,20 +3068,22 @@ def _gr_tier(rank, n, suffix=""):
 
 
 def get_farm_system_rankings():
-    """Every MLB org's farm system, ranked by total surplus of its
-    meaningfully-contributing prospects (age <= 25, FV >= 40 — same bar
-    get_farm()/get_farm_depth() use). Powers the League page's Farm System
-    Rankings table, color-tiered green (best) to red (worst).
+    """Full prospect-valued pool, matching the team headline.
+
+    FV40+/age<=25 remains an explicit core subtotal. Organization ownership
+    uses the same resolution as get_summary, including the complex.
     """
     conn = get_db()
     ed = conn.execute("SELECT MAX(eval_date) FROM prospect_fv").fetchone()[0]
     mlb_tids = mlb_team_ids()
 
-    rows = conn.execute("""
-        SELECT COALESCE(NULLIF(p.parent_team_id,0), p.team_id) AS org_tid,
-               COUNT(*), SUM(pf.prospect_surplus)
+    rows = conn.execute(f"""
+        SELECT {ORG_ID_SQL} AS org_tid,
+               COUNT(*), SUM(pf.prospect_surplus),
+               SUM(CASE WHEN p.age<=25 AND pf.fv>=40 THEN 1 ELSE 0 END),
+               SUM(CASE WHEN p.age<=25 AND pf.fv>=40 THEN pf.prospect_surplus ELSE 0 END)
         FROM prospect_fv pf JOIN players p ON pf.player_id = p.player_id
-        WHERE pf.eval_date=? AND p.age <= 25 AND pf.fv >= 40
+        WHERE pf.eval_date=?
         GROUP BY org_tid
     """, (ed,)).fetchall()
 
@@ -3237,15 +3092,18 @@ def get_farm_system_rankings():
     my_tid = my_team_id()
 
     entries = [{"tid": tid, "name": names.get(tid, str(tid)), "abbr": abbrs.get(tid, "?"),
-                "count": count, "surplus": round((surplus or 0) / _money_divisor(), 1)}
-               for tid, count, surplus in rows if tid in mlb_tids]
+                "count": count, "surplus": round((surplus or 0) / _money_divisor(), 1),
+                "core_count": core_count, "core_surplus": round((core_surplus or 0)/_money_divisor(),1),
+                "eval_date": ed}
+               for tid, count, surplus, core_count, core_surplus in rows if tid in mlb_tids]
     # Orgs with zero qualifying prospects don't show up in the GROUP BY at
     # all — include them at the bottom rather than silently omitting them.
     seen = {e["tid"] for e in entries}
     for tid in mlb_tids:
         if tid not in seen:
             entries.append({"tid": tid, "name": names.get(tid, str(tid)),
-                             "abbr": abbrs.get(tid, "?"), "count": 0, "surplus": 0})
+                             "abbr": abbrs.get(tid, "?"), "count": 0, "surplus": 0,
+                             "core_count":0,"core_surplus":0,"eval_date":ed})
 
     entries.sort(key=lambda e: -e["surplus"])
     n = len(entries)
@@ -3461,6 +3319,13 @@ def get_draft_org_depth(team_id):
 
 
 DEPTH_CHART_ROLES = ("starter", "platoon_vr", "platoon_vl", "bench")
+
+
+def _order_manual_depth_entries(entries, roles, shares):
+    """Keep declared starters/platoons first, then the intended backup order."""
+    rank = {"starter": 0, "platoon_vr": 1, "platoon_vl": 2, "bench": 3}
+    return sorted(entries, key=lambda p: (
+        rank.get(roles.get(p["pid"]), 9), -(shares.get(p["pid"]) or 0)))
 
 # Pitcher-side manual roles, set on the pseudo-positions "SP" and "RP".
 # "starter"/"spot_starter" apply to SP; the rest are bullpen usage tiers
@@ -3729,7 +3594,7 @@ def get_depth_chart(team_id):
         FROM players p
         JOIN latest_ratings r ON p.player_id = r.player_id
         JOIN contracts c ON p.player_id = c.player_id
-        WHERE p.team_id = ? AND p.level = 1
+        WHERE p.team_id = ? AND p.level = 1 AND p.is_active = 1
     ''', (team_id,)).fetchall()
 
     # Fielding and batting games for year-1 position assignment
@@ -3965,12 +3830,17 @@ def get_depth_chart(team_id):
     # team's rates and innings, so this chart and Moneyball can't disagree.
     # Later years age each plan rate along the player's WAR curve.
     plan_rates = {}
+    plan_notes = {}
+    planned_sp_fraction = None
     team_ip = DEFAULT_TEAM_IP
     if team_id == 6 and get_cfg().league_dir.name.lower() == "ppl":
         from war_projection_queries import build_projection, load_overrides
         _plan = build_projection(team_id, load_overrides(get_cfg().league_dir))
         if _plan["year"] == year:
             team_ip = _plan["workload"]["pitcher_ip"]
+            if team_ip:
+                planned_sp_fraction = sum(r["ip"] or 0 for r in _plan["rows"] if r["position"] == "SP") / team_ip
+            plan_notes = {r["pid"]: r.get("responsibilities", "") for r in _plan["rows"]}
             for _r in _plan["rows"]:
                 if _r["position"] in ("SP", "RP"):
                     _unit = 200 if _r["position"] == "SP" else 70
@@ -4171,8 +4041,8 @@ def get_depth_chart(team_id):
                 sp_keep.append(p)
         # A pinned rotation that carried more than the usual share of innings
         # last season keeps that share in the plan.
-        sp_ip_frac = None
-        if (season_rolled or off > 0) and manual_pitcher_roles and manual_pitcher_roles["SP"]:
+        sp_ip_frac = planned_sp_fraction
+        if sp_ip_frac is None and (season_rolled or off > 0) and manual_pitcher_roles and manual_pitcher_roles["SP"]:
             _ip = {r["player_id"]: r["ip"] or 0.0 for r in conn.execute(
                 "SELECT player_id, SUM(ip) AS ip FROM mlb_pitching_stats "
                 "WHERE team_id=? AND year=? AND split_id=1 GROUP BY player_id", (team_id, stats_year))}
@@ -4201,6 +4071,7 @@ def get_depth_chart(team_id):
                 "war": round(w * pt / 100, 1),
                 "full_war": round(w, 1),
                 "ops_plus": round(p.get("ovr_ops_plus", 0)),
+                "responsibilities": plan_notes.get(p["player_id"], ""),
             }
             if off == 0:
                 war_ros = w * pt / 100 * ros_frac
@@ -4230,6 +4101,7 @@ def get_depth_chart(team_id):
                 "era": round(p.get("_era", 5.0), 2),
                 "fip": round(p.get("_fip", 5.0), 2),
                 "rp_role": p.get("rp_role", ""),
+                "responsibilities": plan_notes.get(p["player_id"], ""),
             }
             if off == 0:
                 ip_td, war_td = (0.0, 0.0)
@@ -4260,6 +4132,8 @@ def get_depth_chart(team_id):
         for pos in _field_positions:
             players = [_fmt_hitter(p, pos) for p in pos_result.get(pos, [])
                        if p["pa"] > 0 and round(p.get("pt_pct", 0)) >= 2]
+            if pos in year_roles:
+                players = _order_manual_depth_entries(players, year_roles[pos], year_shares.get(pos, {}))
             positions[pos] = players
             pos_war_map[pos] = round(sum(p["war"] for p in players), 1)
 
@@ -4343,12 +4217,15 @@ def get_org_overview(team_id):
     conn = get_db()
     ed_s = conn.execute("SELECT MAX(eval_date) FROM player_surplus").fetchone()[0]
     ed_f = conn.execute("SELECT MAX(eval_date) FROM prospect_fv").fetchone()[0]
+    from pha_roster_plan import responsibility_notes
+    role_notes = responsibility_notes(team_id, get_cfg().league_dir)
 
     def _entry(r, war_key="war"):
         w = r[war_key]
         return {"pid": r["player_id"], "name": r["name"], "ovr": r["ovr"] or 0,
                 "war": round(w, 1) if w else 0, "age": r["age"],
-                "surplus": round(r["surplus"] / _money_divisor(), 1) if r["surplus"] else 0}
+                "surplus": round(r["surplus"] / _money_divisor(), 1) if r["surplus"] else 0,
+                "responsibilities": role_notes.get(r["player_id"], "")}
 
     # ── Position depth: MLB starters per position ──
     mlb_by_pos = defaultdict(list)  # pos_label -> [entries] sorted by WAR
@@ -4363,6 +4240,7 @@ def get_org_overview(team_id):
         LEFT JOIN mlb_batting_stats b ON f.player_id = b.player_id AND b.year = ? AND b.split_id = 1
         LEFT JOIN mlb_pitching_stats pt ON f.player_id = pt.player_id AND pt.year = ? AND pt.split_id = 1
         WHERE f.team_id = ? AND f.year = ? AND f.position != 1
+          AND p.is_active=1
           AND (p.team_id = ? OR p.parent_team_id = ? OR p.organization_id = ?)
         ORDER BY f.player_id, f.g DESC
     """, (ed_s, year, year, team_id, year, team_id, team_id, team_id)).fetchall()
@@ -4384,6 +4262,7 @@ def get_org_overview(team_id):
             JOIN players p ON b.player_id = p.player_id
             LEFT JOIN player_surplus ps ON b.player_id = ps.player_id AND ps.eval_date = ?
             WHERE b.team_id = ? AND b.year = ? AND b.split_id = 1
+              AND p.is_active=1
               AND p.pos != 1 AND p.role NOT IN (11, 12, 13)
               AND (p.team_id = ? OR p.parent_team_id = ? OR p.organization_id = ?)
             ORDER BY b.war DESC
@@ -4400,6 +4279,7 @@ def get_org_overview(team_id):
         JOIN players p ON pt.player_id = p.player_id
         LEFT JOIN player_surplus ps ON pt.player_id = ps.player_id AND ps.eval_date = ?
         WHERE pt.team_id = ? AND pt.year = ? AND pt.split_id = 1
+          AND p.is_active=1
           AND (p.team_id = ? OR p.parent_team_id = ? OR p.organization_id = ?)
         ORDER BY pt.war DESC
     """, (ed_s, team_id, year, team_id, team_id, team_id)).fetchall()
@@ -4429,7 +4309,8 @@ def get_org_overview(team_id):
             "WHERE p.player_id=?", (year, ed_s, pid)).fetchone()
         return _entry(r) if r else None
 
-    for pos, roles in get_depth_chart_roles(team_id).items():
+    _manual_hit_roles = get_depth_chart_roles(team_id)
+    for pos, roles in _manual_hit_roles.items():
         lst = list(mlb_by_pos.get(pos, []))
         have = {e["pid"] for e in lst}
         for pid in roles:
@@ -4530,10 +4411,13 @@ def get_org_overview(team_id):
         _all_mlb = mlb_by_pos.get(pos, [])
         backup = None
         if pos not in ("SP", "RP") and len(_all_mlb) > 1:
+            # Explicit coverage can repeat across positions: Hartman backs up
+            # both 2B and 3B, and McKenzie covers both 1B and RF.
+            _explicit = [e for e in _all_mlb[1:] if e["pid"] in _manual_hit_roles.get(pos, {})]
             # Skip anyone already shown earlier in this table (e.g. the LF
             # backup isn't repeated as the RF backup) unless nobody else is left.
             _cands = [e for e in _all_mlb[1:] if e["pid"] not in shown_pids]
-            backup = (_cands or _all_mlb[1:])[0]
+            backup = (_explicit or _cands or _all_mlb[1:])[0]
         if pos not in ("SP", "RP"):
             if _all_mlb:
                 shown_pids.add(_all_mlb[0]["pid"])
@@ -4744,6 +4628,7 @@ def get_minor_league_team(team_id):
     }
 
 
+@with_position_eligibility
 def get_minor_league_roster(team_id):
     """Full roster for a minor league team, split into hitters and pitchers with tool ratings."""
     conn = get_db()
@@ -4910,6 +4795,7 @@ def _org_vr_vl_composites(conn, team_id):
     return out
 
 
+@with_position_eligibility(include_paths=True)
 def get_org_minor_league_roster(parent_team_id):
     """Full minor league roster for an entire org (all levels), split into
     hitters and pitchers — plus the org's own MLB roster, tagged is_pro,
@@ -4947,7 +4833,8 @@ def get_org_minor_league_roster(parent_team_id):
                pf.fv, pf.fv_str, pf.risk, pf.prospect_surplus, pf.bucket,
                ps.surplus, pf.fv_continuous, r.acc,
                r.int_, r.wrk_ethic, r.lead, r.loy, r.greed,
-               r.adaptability, r.personality_type
+               r.adaptability, r.personality_type,
+               p.draft_year, p.draft_round, p.draft_pick, p.draft_overall_pick, p.draft_team_id
         FROM players p
         LEFT JOIN latest_ratings r ON p.player_id = r.player_id
         LEFT JOIN prospect_fv pf ON p.player_id = pf.player_id
@@ -4968,9 +4855,8 @@ def get_org_minor_league_roster(parent_team_id):
 
     from statsplusplus.config.ratings import norm_continuous as _normc
     from statsplusplus.evaluation.park_fit import (
-        load_park_factors, compute_batter_park_fit, compute_batter_park_value_pct,
+        load_park_factors, describe_home_park_effects, compute_batter_park_fit,
         compute_pitcher_park_fit_from_stats, compute_pitcher_park_fit_from_tools,
-        compute_pitcher_park_value_pct_from_stats, compute_pitcher_park_value_pct_from_tools,
     )
     _rscale_c = get_cfg().ratings_scale
     park = load_park_factors(get_cfg().league_dir)
@@ -4982,6 +4868,10 @@ def get_org_minor_league_roster(parent_team_id):
     # agent/waiver pools.
     _PARK_FIT_BF_THRESHOLD = 150
     org_pids = [r[0] for r in rows]
+    from acquisition import international_origins, draft_signing_bonuses
+    _international_origins = international_origins(get_cfg().league_dir.name.lower(), org_pids)
+    _draft_bonuses = draft_signing_bonuses(get_cfg().league_dir.name.lower(),
+        {r['player_id']: (r['draft_year'], r['draft_team_id']) for r in rows})
     # Rule 5 eligibility (from the game's R5 column, via the Rule 5 import) for
     # the "Rule 5 eligible" filter.
     try:
@@ -5012,7 +4902,7 @@ def get_org_minor_league_roster(parent_team_id):
         pid_qs = ",".join("?" * len(org_pids))
         for row in conn.execute(
             f"SELECT player_id, SUM(gb), SUM(fb), SUM(k), SUM(bb), SUM(bf) "
-            f"FROM pitching_stats WHERE player_id IN ({pid_qs}) GROUP BY player_id",
+            f"FROM pitching_stats WHERE split_id=1 AND player_id IN ({pid_qs}) GROUP BY player_id",
             org_pids,
         ).fetchall():
             p_pid, s_gb, s_fb, s_k, s_bb, s_bf = row
@@ -5022,7 +4912,7 @@ def get_org_minor_league_roster(parent_team_id):
                     "k_pct": s_k / s_bf, "bb_pct": s_bb / s_bf,
                 }
         lg = conn.execute(
-            "SELECT SUM(gb), SUM(fb), SUM(k), SUM(bb), SUM(bf) FROM mlb_pitching_stats"
+            "SELECT SUM(gb), SUM(fb), SUM(k), SUM(bb), SUM(bf) FROM mlb_pitching_stats WHERE split_id=1"
         ).fetchone()
         if lg and lg[4]:
             lg_gb, lg_fb, lg_k, lg_bb, lg_bf = lg
@@ -5112,12 +5002,35 @@ def get_org_minor_league_roster(parent_team_id):
 
         _pers = _personality_fields(intel, wrk_ethic, lead, loy, greed, adaptability, ptype)
         _vrvl = vr_vl.get(pid, {})
+        origin_team = (r['draft_team_id'] if r['draft_year'] and r['draft_year'] > 0
+                       else _international_origins.get(pid, {}).get('team_id'))
+        signing_bonus = (_draft_bonuses.get(pid) if r['draft_year']
+                         else _international_origins.get(pid, {}).get('bonus'))
+        assumed_free = bool(not r['draft_year'] and pid in _international_origins and signing_bonus is None)
+        bonus_cost = 0 if assumed_free else signing_bonus
+        surplus_dollars = prospect_surplus if prospect_surplus is not None else mlb_surplus
+        profit_dollars = (surplus_dollars - bonus_cost
+                          if surplus_dollars is not None and bonus_cost is not None else None)
         base = {
             "pid": pid, "name": name, "age": age,
             "pos": display_p, "bt": bt,
             "level": level_name, "level_num": int(level) if level else 99,
             "is_pro": str(level) == "1",
             "team_id": _cur_team.get(pid),
+            **{key: r[key] if r[key] and r[key] > 0 else None for key in
+               ("draft_year", "draft_round", "draft_pick", "draft_overall_pick")},
+            "international_signing": _international_origins.get(pid) if not r['draft_year'] else None,
+            "signing_bonus": signing_bonus,
+            "bonus_cost": bonus_cost, "bonus_cost_assumed": assumed_free,
+            "profit_loss_dollars": profit_dollars,
+            "profit_loss": profit_dollars / _money_divisor() if profit_dollars is not None else None,
+            "profit_pct": 100 * profit_dollars / bonus_cost
+                          if profit_dollars is not None and bonus_cost is not None and bonus_cost > 0 else None,
+            "acquisition_year": r['draft_year'] if r['draft_year'] and r['draft_year'] > 0
+                                else _international_origins.get(pid, {}).get('year'),
+            "acquisition_team_id": origin_team,
+            "acquisition_team": team_abbr_map().get(origin_team),
+            "acquisition_team_name": team_names_map().get(origin_team),
             "rule5": pid in _r5_pids,
             "composite": composite, "ceiling": ceiling,
             "vr": _vrvl.get("vr"), "vl": _vrvl.get("vl"),
@@ -5130,42 +5043,34 @@ def get_org_minor_league_roster(parent_team_id):
             "is_historic_pace": _war_paces.get(pid, {}).get("is_historic", False),
             "pace_confidence": _war_paces.get(pid, {}).get("pace_confidence"),
             "acc": acc, **_pers,
-            "confidence": confidence_tier(risk, acc, _pers["personality_type_class"] == "neg" or bool(_pers["concerns"])),
+            "confidence": confidence_tier(risk, acc, _pers["personality_type_class"] == "neg", _pers["dev_bad"]),
             "long_horizon": horizon_flag(level),
         }
 
-        # Park fit/value against your own home park — always scored on
-        # POTENTIAL tools, never current, since every player on this page
-        # is a minor leaguer by definition (this reflects who they'll grow
-        # into, not their barely-developed current tools).
+        # Comparative fit against the configured home park, not a financial
+        # adjustment. Minor leaguers use potential tools; included pro rows
+        # use current tools. Observed pitcher tendencies take precedence.
         park_fit = None
-        park_value = None
         if park:
             if is_pitcher:
-                _park_tools = {"stuff": _normc(pot_stf, _rscale_c), "movement": _normc(pot_mov, _rscale_c),
-                               "control": _normc(pot_ctrl, _rscale_c)}
+                _park_tools = {"stuff": _normc(stf if base["is_pro"] else pot_stf, _rscale_c),
+                               "movement": _normc(mov if base["is_pro"] else pot_mov, _rscale_c),
+                               "control": _normc(ctrl if base["is_pro"] else pot_ctrl, _rscale_c)}
                 obs = pitcher_stats.get(pid)
                 if obs and obs["gb_pct"] is not None and lg_gb_pct is not None:
                     park_fit = compute_pitcher_park_fit_from_stats(
                         obs["gb_pct"], obs["k_pct"], obs["bb_pct"],
                         lg_gb_pct, lg_k_pct, lg_bb_pct, park)
-                    _value_pct = compute_pitcher_park_value_pct_from_stats(
-                        obs["gb_pct"], obs["k_pct"], obs["bb_pct"],
-                        lg_gb_pct, lg_k_pct, lg_bb_pct, park)
                 else:
                     park_fit = compute_pitcher_park_fit_from_tools(_park_tools, park)
-                    _value_pct = compute_pitcher_park_value_pct_from_tools(_park_tools, park)
             else:
-                _park_tools = {"contact": _normc(pot_cntct, _rscale_c), "gap": _normc(pot_gap, _rscale_c),
-                               "power": _normc(pot_pw, _rscale_c)}
+                _park_tools = {"contact": _normc(cntct if base["is_pro"] else pot_cntct, _rscale_c),
+                               "gap": _normc(gap if base["is_pro"] else pot_gap, _rscale_c),
+                               "power": _normc(pw if base["is_pro"] else pot_pw, _rscale_c)}
                 _hw = hitter_weights_by_bucket.get(display_p, hitter_weights_by_bucket.get("COF", {}))
                 park_fit = compute_batter_park_fit(_park_tools, bats, _hw, park)
-                _value_pct = compute_batter_park_value_pct(_park_tools, bats, _hw, park)
-            _park_val_basis = prospect_surplus if prospect_surplus is not None else mlb_surplus
-            if _value_pct is not None and _park_val_basis is not None:
-                park_value = round((_park_val_basis * _value_pct) / _money_divisor(), 1)
         base["park_fit"] = park_fit
-        base["park_value"] = park_value
+        base["park_effects"] = describe_home_park_effects(park, bats, is_pitcher=is_pitcher)
 
         if is_pitcher:
             num_pitches = sum(1 for p in pitches_raw if p and (n(p) or 0) >= 30)
@@ -5320,7 +5225,7 @@ def _defense_potential_rows(conn, team_id, scope, composites):
     """cur/pot pairs at every position with any real potential rating at
     all (a raw value of 0 means "never evaluated there," which norm()
     already maps to None — anything else, however low, counts), for every
-    position player in `scope` ("mlb", "milb", or "both") — the raw
+    player in `scope` ("mlb", "milb", or "both"), pitchers included — the raw
     material for the Fielding Potential chart's per-position cur/
     checkmark cells.
     """
@@ -5344,9 +5249,11 @@ def _defense_potential_rows(conn, team_id, scope, composites):
                r.int_, r.wrk_ethic, r.lead, r.loy, r.greed, r.adaptability, r.personality_type
         FROM players p
         LEFT JOIN latest_ratings r ON p.player_id = r.player_id
-        WHERE {where} AND COALESCE(p.role,0) NOT IN (11,12,13)
+        WHERE {where}
     """, params).fetchall()
 
+    from position_queries import eligibility_for_players
+    eligibility = eligibility_for_players((r[0] for r in rows), conn=conn)
     lmap = level_map()
     _pm = pos_map()
     out = []
@@ -5364,7 +5271,7 @@ def _defense_potential_rows(conn, team_id, scope, composites):
                 continue
             any_learnable = True
             positions[lbl] = {"cur": cur, "pot": pot, "reached": cur is not None and cur >= pot}
-        if not any_learnable:
+        if not any_learnable and not (eligibility.get(pid) or {}).get('discovery_positions'):
             continue
         _dp = _pm.get(pos, "?")
         _pers = _personality_fields(intel, wrk_ethic, lead, loy, greed, adaptability, ptype)
@@ -5439,6 +5346,7 @@ def _defense_observed_rows(conn, team_id, year, scope, composites):
     return out
 
 
+@with_position_eligibility
 def get_defense_page(team_id=None):
     """Everything defensive in one place: current ratings at every
     position (raw, color-coded to the same 20-80 tiers as everywhere

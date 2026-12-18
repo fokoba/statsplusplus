@@ -16,11 +16,21 @@ Design:
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import Optional
 
 from statsplusplus.config.league_context import get_league_dir
+
+
+# Upstream v1.26.0: retain the defensive tools needed to verify lab changes.
+HISTORY_FIELDING_COLS: tuple[str, ...] = (
+    "c", "ss", "second_b", "third_b", "first_b", "lf", "cf", "rf",
+    "pot_c", "pot_ss", "pot_second_b", "pot_third_b", "pot_first_b",
+    "pot_lf", "pot_cf", "pot_rf", "ofa", "ifa", "c_arm", "c_blk", "c_frm",
+    "ifr", "ofr", "ife", "ofe", "tdp", "gb",
+)
 
 
 def _resolve_db_path(league_dir: Optional[Path] = None) -> Path:
@@ -308,6 +318,12 @@ CREATE TABLE IF NOT EXISTS ratings_history (
     composite_score INTEGER, ceiling_score INTEGER,
     offensive_grade INTEGER, baserunning_value INTEGER,
     defensive_value INTEGER, durability_score INTEGER, offensive_ceiling INTEGER,
+    c INTEGER, ss INTEGER, second_b INTEGER, third_b INTEGER,
+    first_b INTEGER, lf INTEGER, cf INTEGER, rf INTEGER,
+    pot_c INTEGER, pot_ss INTEGER, pot_second_b INTEGER, pot_third_b INTEGER,
+    pot_first_b INTEGER, pot_lf INTEGER, pot_cf INTEGER, pot_rf INTEGER,
+    ofa INTEGER, ifa INTEGER, c_arm INTEGER, c_blk INTEGER, c_frm INTEGER,
+    ifr INTEGER, ofr INTEGER, ife INTEGER, ofe INTEGER, tdp INTEGER, gb INTEGER,
     PRIMARY KEY (player_id, snapshot_date)
 );
 
@@ -605,6 +621,11 @@ CREATE TABLE IF NOT EXISTS league_meta (
     primary_league_id INTEGER
 );
 
+-- Only the primary league's minor leagues, never a foreign top-level league.
+CREATE TABLE IF NOT EXISTS affiliate_leagues (
+    league_id INTEGER PRIMARY KEY
+);
+
 -- MLB stat views: top-level stats (league_id IS NULL) for the PRIMARY league
 -- only. When a co-resident top-level league exists (e.g. NPB in PPL, a separate
 -- non-primary level-1 league), its players' top-level stats also carry
@@ -612,7 +633,7 @@ CREATE TABLE IF NOT EXISTS league_meta (
 -- players via league_meta. Backward compatible: when no primary_league_id is
 -- set (single-top-league DBs), the NOT EXISTS branch makes this a no-op.
 --
--- The player_league_id allow-list is {NULL, 0, primary}: NULL = older/single-
+-- The player_league_id allow-list is {NULL, 0, primary, affiliates}: NULL = older/single-
 -- league data where the field isn't populated; 0 = the API's free-agent/retired
 -- sentinel (an unsigned player's league id is 0, NOT the league he last played
 -- in) — without it the ENTIRE domestic free-agent pool is dropped from every
@@ -620,6 +641,7 @@ CREATE TABLE IF NOT EXISTS league_meta (
 -- players keep their real non-zero league id (e.g. NPB = 228) and stay excluded;
 -- a foreign player who becomes a FA (id → 0) is still excluded by the
 -- league_id IS NULL stat check (he has no stats in our top-level league).
+-- An optioned player's current affiliate does not erase his MLB career.
 CREATE VIEW IF NOT EXISTS mlb_batting_stats AS
     SELECT b.* FROM batting_stats b
     WHERE b.league_id IS NULL
@@ -630,6 +652,7 @@ CREATE VIEW IF NOT EXISTS mlb_batting_stats AS
             WHERE p.player_league_id IS NULL
                OR p.player_league_id = 0
                OR p.player_league_id = (SELECT primary_league_id FROM league_meta WHERE id = 1)
+               OR p.player_league_id IN (SELECT league_id FROM affiliate_leagues)
         )
       );
 
@@ -643,6 +666,7 @@ CREATE VIEW IF NOT EXISTS mlb_pitching_stats AS
             WHERE p.player_league_id IS NULL
                OR p.player_league_id = 0
                OR p.player_league_id = (SELECT primary_league_id FROM league_meta WHERE id = 1)
+               OR p.player_league_id IN (SELECT league_id FROM affiliate_leagues)
         )
       );
 
@@ -656,6 +680,7 @@ CREATE VIEW IF NOT EXISTS mlb_fielding_stats AS
             WHERE p.player_league_id IS NULL
                OR p.player_league_id = 0
                OR p.player_league_id = (SELECT primary_league_id FROM league_meta WHERE id = 1)
+               OR p.player_league_id IN (SELECT league_id FROM affiliate_leagues)
         )
       );
 """
@@ -868,8 +893,36 @@ def init_schema(league_dir: Optional[Path] = None) -> None:
     _migrate_ratings(conn)
     _migrate_ratings_history(conn)
     _migrate_ratings_components(conn)
+    _backfill_affiliate_leagues(conn)
     conn.commit()
     conn.close()
+
+
+def _backfill_affiliate_leagues(conn: sqlite3.Connection) -> None:
+    """Recover the primary league's known affiliates without another API pull.
+
+    Do not infer membership from every non-NULL stat league: those can include
+    unrelated foreign leagues. The settings map preserves reorganized affiliates.
+    """
+    database = next((r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main"), "")
+    if not database:
+        return
+    settings = Path(database).parent / "config" / "league_settings.json"
+    if not settings.exists():
+        return
+    try:
+        data = json.loads(settings.read_text())
+        ids = {int(m["lid"]) for m in data.get("minor_leagues", []) if m.get("lid") is not None}
+        ids.update(int(k) for k in (data.get("milb_league_map") or {}))
+        primary = data.get("primary_league_id")
+        if primary is not None:
+            ids.discard(int(primary))
+    except (ValueError, TypeError, KeyError, OSError):
+        import logging
+        logging.getLogger(__name__).warning("Could not backfill affiliates from %s", settings)
+        return
+    conn.executemany("INSERT OR IGNORE INTO affiliate_leagues (league_id) VALUES (?)",
+                     [(lid,) for lid in sorted(ids) if lid > 0])
 
 
 def _migrate_ratings(conn: sqlite3.Connection) -> None:
@@ -901,6 +954,7 @@ def _migrate_ratings_history(conn: sqlite3.Connection) -> None:
         "composite_score", "ceiling_score",
         "offensive_grade", "baserunning_value", "defensive_value",
         "durability_score", "offensive_ceiling",
+        *HISTORY_FIELDING_COLS,
     ]
     for col in new_cols:
         if col not in existing:

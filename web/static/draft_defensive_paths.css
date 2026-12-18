@@ -1,0 +1,14 @@
+.draft-path-badge { font-size:10px; padding:1px 4px; border:1px solid var(--border); border-radius:3px; color:var(--text-dim); white-space:nowrap; }
+.draft-path-summary { margin:8px 0; padding:8px; border-left:3px solid var(--green); font-size:12px; }
+.draft-path-toggle { white-space:nowrap; font-size:12px; margin:0 8px; cursor:pointer; }
+.draft-path-explanation { font-size:12px; line-height:1.6; margin:8px 0; }
+.draft-path-method { font-size:12px; color:var(--text-dim); margin:8px 0; }
+.draft-path-method summary { cursor:pointer; }
+.draft-path-scroll { max-height:460px; overflow:auto; margin-bottom:18px; }
+.draft-intel-body.has-defensive-paths { max-height:none; overflow:visible; }
+.draft-path-table { min-width:1120px; }
+.draft-path-table thead th { position:sticky; top:0; background:var(--surface); z-index:1; }
+.draft-path-route { white-space:nowrap; }
+.draft-path-route .sched-badge { cursor:help; }
+.draft-path-route-n { display:inline-block; margin-left:3px; padding:0 4px; border-radius:6px; font-size:9px; background:rgba(255,255,255,0.12); }
+#draft-intel-paths h3 { font-size:14px; margin:14px 0 6px; }

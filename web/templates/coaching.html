@@ -24,7 +24,73 @@
   simply good-or-bad — a Controlling manager is a tradeoff, not a flaw. "Composite" is this
   app's own weighted blend of each coach's most important rating(s) for their job — see the
   code comment in coaching_queries.py for exactly how, it's a judgment call, not something
-  OOTP defines.
+  OOTP defines. Staff-strength summaries use those same coach composites. Scouting,
+  owners and general managers are excluded from the coaching-strength average.
+</div>
+
+{% macro strength_value(value, grade=none) %}
+{% if value is not none %}<span class="gr-pill gr-pill-{{ grade or 'mid' }}">{{ '%.1f'|format(value) }}</span>{% else %}—{% endif %}
+{% endmacro %}
+
+{% set pro = staff_strength.pro %}
+{% if pro %}
+<div class="summary-bar" id="staff-strength-summary">
+  <div class="summary-item kpi-accent">
+    <span class="label">Pro Staff Strength</span>
+    <span class="value">{{ '%.1f'|format(pro.weighted) if pro.weighted is not none else '—' }}<small> / 100</small></span>
+    <span class="summary-rank">role-weighted · {{ 'complete staff' if pro.complete else 'incomplete / provisional' }}</span>
+  </div>
+  <div class="summary-item">
+    <span class="label">Simple Average</span>
+    <span class="value">{{ '%.1f'|format(pro.average) if pro.average is not none else '—' }}</span>
+    <span class="summary-rank">{{ pro.rated_roles }} / {{ pro.expected_roles }} rated roles</span>
+  </div>
+  <div class="summary-item">
+    <span class="label">Pro Strength Rank</span>
+    <span class="value">{{ '#' ~ pro.rank if pro.rank is not none else '—' }}</span>
+    <span class="summary-rank">{{ pro.peer_count }} complete MLB staffs · ties share rank</span>
+  </div>
+</div>
+{% endif %}
+
+<div class="panel" id="staff-strength-org">
+  <h2>Staff Strength by Team</h2>
+  <p class="mb-subtitle">Each staff is compared with complete staffs at the same level. Chemistry is shown separately;
+    these relationship counts are not a measured skill bonus or a prediction of OOTP’s cohesion label.
+    {% if pro and pro.imported_at %}Personnel refreshed {{ pro.imported_at[:10] }}.{% endif %}</p>
+  <div style="overflow-x:auto">
+    <table style="white-space:nowrap">
+      <thead><tr>
+        <th class="left" data-sort="str">Team</th><th data-sort="str">Level</th>
+        <th data-sort="num" data-sort-best="high">Weighted / 100</th><th data-sort="num" data-sort-best="high">Average</th>
+        <th data-sort="num" data-sort-best="low">Same-level rank</th><th data-sort="num">Rated roles</th>
+        <th data-sort="num" data-sort-best="high">Manager</th><th data-sort="num" data-sort-best="high">Pitching</th>
+        <th data-sort="num" data-sort-best="high">Hitting</th><th data-sort="num" data-sort-best="high">Buffs</th>
+        <th data-sort="num" data-sort-best="low">Nerfs</th>
+      </tr></thead>
+      <tbody>{% for s in staff_strength.org %}
+        <tr{% if s.team_id == tid %} class="highlight"{% endif %}>
+          <td class="left">{{ s.team_name }}</td><td>{{ s.level }}</td>
+          <td data-sort-value="{{ s.weighted if s.weighted is not none else -1 }}">{{ strength_value(s.weighted, s.grade) }}{% if not s.complete %} <small>partial</small>{% endif %}</td>
+          <td data-sort-value="{{ s.average if s.average is not none else -1 }}">{{ '%.1f'|format(s.average) if s.average is not none else '—' }}</td>
+          <td data-sort-value="{{ s.rank if s.rank is not none else 999 }}">{{ (s.rank ~ ' / ' ~ s.peer_count) if s.rank is not none else 'Unranked' }}</td>
+          <td title="{{ 'Missing, unrated or duplicate: ' ~ s.missing|join(', ') if s.missing else 'All required roles rated' }}">{{ s.rated_roles }} / {{ s.expected_roles }}</td>
+          {% for job in ['Manager', 'Pitching Coach', 'Hitting Coach'] %}<td data-sort-value="{{ s.scores.get(job, -1) }}">{{ s.scores.get(job, '—') }}</td>{% endfor %}
+          <td class="pos">+{{ s.chemistry.buffs }}</td><td class="{{ 'neg' if s.chemistry.nerfs else '' }}">{{ s.chemistry.nerfs }}</td>
+        </tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+  <details style="margin-top:12px">
+    <summary>How staff strength is calculated</summary>
+    <p>Weighted average of the existing job-specific coach composites, on a 0–100 scale.
+      These are transparent planning weights, not validated OOTP effect sizes or projected wins.
+      The simple average gives every rated role equal weight. Reputation is not added to either score.</p>
+    <p>MLB: {% for job, weight in staff_strength.pro_weights.items() %}{{ job }} {{ weight }}%{{ '; ' if not loop.last else '.' }}{% endfor %}</p>
+    <p>Affiliates: {% for job, weight in staff_strength.minor_weights.items() %}{{ job }} {{ weight }}%{{ '; ' if not loop.last else '.' }}{% endfor %}</p>
+    <p>Missing or unrated positions are omitted from averages and flagged as partial; those staffs are excluded
+      from rankings. Duplicate holders of the same role are flagged for review. Scouting remains visible in its own table below.</p>
+  </details>
 </div>
 
 {# ── Staff Chemistry ── #}
@@ -48,24 +114,29 @@
 
 {# ── League-wide chemistry ranking ── #}
 <div class="panel">
-  <h2>Chemistry vs. the League <span style="color:var(--text-dim); font-weight:400; font-size:13px">— MLB-level staff, every team</span></h2>
+  <h2>Staff Strength &amp; Chemistry vs. the League <span style="color:var(--text-dim); font-weight:400; font-size:13px">— MLB-level staff, every team</span></h2>
   <table>
     <thead>
       <tr>
         <th data-sort="num">#</th><th data-sort="str" class="left">Team</th>
+        <th data-sort="num" data-sort-best="high" data-sort-selected="desc">Weighted / 100</th>
+        <th data-sort="num" data-sort-best="high">Average</th><th data-sort="num">Rated roles</th>
         <th data-sort="num" data-sort-best="high">Buffs</th>
         <th data-sort="num" data-sort-best="low">Nerfs</th>
-        <th data-sort="num" data-sort-best="high" data-sort-selected="desc">Net</th>
+        <th data-sort="num" data-sort-best="high">Net chemistry</th>
       </tr>
     </thead>
     <tbody>
-      {% for t in league_chemistry %}
+      {% for t in staff_strength.league %}
       <tr{% if t.team_id == tid %} class="highlight"{% endif %}>
-        <td>{{ t.rank }}</td>
+        <td>{{ t.rank if t.rank is not none else '—' }}</td>
         <td class="left"><a class="team-link" href="/team/{{ t.team_id }}/coaching">{{ t.team_name }}</a></td>
-        <td class="pos">+{{ t.buffs }}</td>
-        <td class="{{ 'neg' if t.nerfs > 0 else '' }}">{{ t.nerfs }}</td>
-        <td class="{{ 'pos' if t.net > 0 else 'neg' if t.net < 0 else '' }}">{{ '+' if t.net > 0 else '' }}{{ t.net }}</td>
+        <td data-sort-value="{{ t.weighted if t.weighted is not none else -1 }}">{{ strength_value(t.weighted, t.grade) }}{% if not t.complete %} <small>partial</small>{% endif %}</td>
+        <td>{{ '%.1f'|format(t.average) if t.average is not none else '—' }}</td>
+        <td>{{ t.rated_roles }} / {{ t.expected_roles }}</td>
+        <td class="pos">+{{ t.chemistry.buffs }}</td>
+        <td class="{{ 'neg' if t.chemistry.nerfs > 0 else '' }}">{{ t.chemistry.nerfs }}</td>
+        <td class="{{ 'pos' if t.chemistry.net > 0 else 'neg' if t.chemistry.net < 0 else '' }}">{{ '+' if t.chemistry.net > 0 else '' }}{{ t.chemistry.net }}</td>
       </tr>
       {% endfor %}
     </tbody>

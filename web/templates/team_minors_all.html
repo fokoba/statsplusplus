@@ -1,5 +1,31 @@
 {% extends "base.html" %}
+{% from "_park_effects.html" import home_park_cell %}
+{% from "_position_eligibility.html" import eligibility_badges %}
+{% macro draft_history_cells(p) -%}
+{% if active_league_slug == 'ppl' and p.draft_year and p.draft_year <= 1953 %}
+<td class="minor-draft-history" data-sort-value="">—</td>
+<td class="minor-draft-history">—</td>
+<td class="left minor-draft-history" data-draft-year="" data-draft-overall="">—</td>
+<td class="minor-draft-history minor-signing-bonus" data-sort-value="">—</td>
+{% else %}
+{% set assumed_free = p.international_signing and p.signing_bonus is none %}
+{% set bonus = 0 if assumed_free else p.signing_bonus %}
+<td class="minor-draft-history" data-sort-value="{{ p.acquisition_year or '' }}">{{ p.acquisition_year or '—' }}</td>
+<td class="minor-draft-history" title="{{ p.acquisition_team_name or 'Original acquiring team unreported' }}">{% if p.acquisition_team and p.acquisition_team_id %}<a href="/team/{{ p.acquisition_team_id }}">{{ p.acquisition_team }}</a>{% else %}—{% endif %}</td>
+<td class="left minor-draft-history" data-draft-year="{{ p.acquisition_year or '' }}" data-draft-overall="{{ p.draft_overall_pick or '' }}">{% if p.international_signing %}International {{ p.international_signing.year }}{% elif p.draft_round or p.draft_pick or p.draft_overall_pick %}Round {{ p.draft_round or '—' }}, Pick {{ p.draft_pick or '—' }}, #{{ p.draft_overall_pick or '—' }} overall{% else %}—{% endif %}</td>
+<td class="minor-draft-history minor-signing-bonus" data-sort-value="{{ bonus if bonus is not none else '' }}"{% if assumed_free %} title="Assumed $0 scouting discovery: international signing bonus was not reported"{% elif bonus is none %} title="Signing bonus unreported"{% endif %}>{% if bonus is not none %}${{ '{:,}'.format(bonus) }}{% else %}—{% endif %}</td>
+{% endif %}
+{%- endmacro %}
+{% macro profit_cells(p) -%}
+{% set pl = p.profit_loss_dollars %}
+<td class="minor-profit-loss {{ 'pos' if pl is not none and pl > 0 else 'neg' if pl is not none and pl < 0 else '' }}" data-sort-value="{{ p.profit_loss if p.profit_loss is not none else '' }}" title="Projected surplus minus original signing bonus; not realized profit{% if p.bonus_cost_assumed %}. Assumes a $0 scouting-discovery bonus{% endif %}">{% if pl is not none %}{{ '+' if pl > 0 else '−' if pl < 0 else '' }}${% if pl != 0 and p.profit_loss|abs < 0.1 %}{{ '{:,.0f}'.format(pl|abs) }}{% else %}{{ '{:,.1f}'.format(p.profit_loss|abs) }}{{ money_unit }}{% endif %}{% else %}—{% endif %}</td>
+<td class="minor-profit-percent {{ 'pos' if p.profit_pct is not none and p.profit_pct > 0 else 'neg' if p.profit_pct is not none and p.profit_pct < 0 else '' }}" data-sort-value="{{ p.profit_pct if p.profit_pct is not none else '' }}" title="{% if p.bonus_cost == 0 %}Zero signing bonus; percentage return is undefined{% elif p.profit_pct is none %}Signing bonus or surplus unreported{% else %}(Projected surplus − original signing bonus) ÷ original signing bonus × 100{% endif %}">{% if p.profit_pct is not none %}{{ '+' if p.profit_pct > 0 else '−' if p.profit_pct < 0 else '' }}{{ '{:,.1f}'.format(p.profit_pct|abs) }}%{% else %}—{% endif %}</td>
+{%- endmacro %}
 {% block content %}
+{% if active_league_slug == 'ppl' %}
+<link rel="stylesheet" href="{{ url_for('static', filename='draft_defensive_paths.css') }}">
+<script src="{{ url_for('static', filename='draft_defensive_paths.js') }}"></script>
+{% endif %}
 
 <div class="page-header">
   <h1>{{ team_name }} — All Minor Leaguers</h1>
@@ -9,6 +35,8 @@
 </div>
 
 {# ── Org Navigation ── #}
+{% include '_rating_environment.html' %}
+{% include '_personality_policy.html' %}
 <nav class="org-nav">
   <a href="/team/{{ team_id }}" class="org-nav-item">MLB</a>
   <a href="/team/{{ team_id }}/minors" class="org-nav-item active">All MiLB</a>
@@ -60,13 +88,13 @@
     </div>
     <div class="filter-group">
       <label style="font-size:11px; color:var(--text-dim); text-transform:uppercase; letter-spacing:0.5px">&nbsp;</label>
-      <label style="font-size:12px; color:var(--text); cursor:pointer; display:flex; align-items:center; gap:4px; margin-top:3px" title="Dims rows whose personality Type is Selfish, Outspoken, Unmotivated, or Disruptive.">
+      <label style="font-size:12px; color:var(--text); cursor:pointer; display:flex; align-items:center; gap:4px; margin-top:3px" title="Dims confirmed negative types or supported negative-family trait combinations. Development traits are separate.">
         <input type="checkbox" id="negpers-filter" onchange="applyFilters()"> Dim bad personalities
       </label>
     </div>
     <div class="filter-group">
       <label style="font-size:11px; color:var(--text-dim); text-transform:uppercase; letter-spacing:0.5px">&nbsp;</label>
-      <label style="font-size:12px; color:var(--text); cursor:pointer; display:flex; align-items:center; gap:4px; margin-top:3px" title="Bolds rows whose personality Type is Fan Fav, Sparkplug, Captain, Humble, or Prankster.">
+      <label style="font-size:12px; color:var(--text); cursor:pointer; display:flex; align-items:center; gap:4px; margin-top:3px" title="Highlights confirmed positive types and supported Sparkplug inference; tentative Captain is informational only.">
         <input type="checkbox" id="pospers-filter" onchange="applyFilters()"> Show positive personalities
       </label>
     </div>
@@ -86,15 +114,33 @@
       <span id="filter-count" style="font-size:11px; color:var(--text-dim); margin-top:3px"></span>
     </div>
     <button class="btn btn-sm csv-btn" onclick="exportTableCSV('org-hitters-table', '{{ team_name|lower|replace(' ','_') }}_milb_hitters.csv')" title="Export as CSV" style="margin-left:auto">⬇ CSV</button>
+    <button id="minor-path-pitcher-csv" class="btn btn-sm" onclick="exportTableCSV('org-pitchers-table', '{{ team_name|lower|replace(' ','_') }}_milb_pitcher_paths.csv')" hidden>Pitchers CSV</button>
   </div>
 
-  <div class="roster-tabs" style="margin-bottom:12px">
+  {% if active_league_slug == 'ppl' %}
+  <div class="minor-path-controls" id="minor-path-controls" role="group" aria-label="Defensive training paths">
+    <span>Find defensive paths</span>
+    <button type="button" class="filter-btn active" data-path="all" aria-pressed="true" onclick="MinorDefensivePaths.select('all')">All positions</button>
+    <button type="button" class="filter-btn" data-path="C" aria-pressed="false" onclick="MinorDefensivePaths.select('C')">C paths</button>
+    <button type="button" class="filter-btn" data-path="SS" aria-pressed="false" onclick="MinorDefensivePaths.select('SS')">SS paths</button>
+    <button type="button" class="filter-btn" data-path="CF" aria-pressed="false" onclick="MinorDefensivePaths.select('CF')">CF paths</button>
+    <label><input type="checkbox" id="minor-path-long-shots" onchange="applyFilters()"> Include longer shots</label>
+    <label title="Includes trainees age 24 and older. Players who meet the defensive target now remain visible at every age."><input type="checkbox" id="minor-path-older" onchange="applyFilters()"> Include older candidates</label>
+  </div>
+  <p id="minor-path-summary" class="minor-path-summary" aria-live="polite" hidden></p>
+  <div class="eligibility-note">Fielding filter:
+  <select id="eligibility-mode" onchange="applyFilters()"><option value="all">All primary paths</option><option value="ready">Meets target now</option><option value="experience">Position reps needed</option><option value="training">Tool improvement needed</option><option value="scouting">Position potential unreported</option><option value="longer_shot">Longer shots only</option><option value="listed">Valuation / listed position</option></select>
+  Both tabs support fielding positions, including pitcher conversions. <a href="/position-finder?team={{ team_id }}">Search the entire organization →</a>
+  </div>{% endif %}
+  <div class="roster-tabs" id="minor-roster-tabs" style="margin-bottom:12px">
     <button class="split-btn active" onclick="switchMinorsTab(this, 'hitters')">Hitters ({{ roster.hitters|rejectattr('is_pro')|list|length }})</button>
     <button class="split-btn" onclick="switchMinorsTab(this, 'pitchers')">Pitchers ({{ roster.pitchers|rejectattr('is_pro')|list|length }})</button>
   </div>
 
   {# Hitters table #}
+  <div class="minor-table-scroll" tabindex="0" role="region" aria-label="Minor-league hitters; scroll horizontally for more columns">
   <table id="org-hitters-table" class="roster-tab-table sortable" data-roster-tab="hitters">
+    <caption class="minor-path-caption" hidden>Hitter candidates</caption>
     <thead>
       <tr>
         <th data-sort="str">Level</th>
@@ -102,6 +148,10 @@
         <th data-sort="pos" class="left">Pos</th>
         <th data-sort="str" class="left">Name</th>
         <th data-sort="num" data-sort-best="low">Age</th>
+        <th data-sort="num" class="minor-draft-history" title="Original draft year or international amateur signing year">Year</th>
+        <th data-sort="str" class="minor-draft-history" title="Team that originally drafted the player or signed him as an international amateur; later trades do not change this">Acq Team</th>
+        <th data-sort="draft" class="left minor-draft-history" title="Original draft or international amateur signing, including players later traded. Sorts by year first, then overall draft pick; click again to reverse. Missing details sort last.">How Acquired</th>
+        <th data-sort="num" class="minor-draft-history" title="Original signing bonus. Unreported international bonuses are assumed $0 scouting discoveries; unreported draft bonuses remain blank. Not a bonus demand or slot estimate.">Signing Bonus</th>
         <th data-sort="str">B/T</th>
         <th data-sort="num">Comp</th>
         <th data-sort="num" title="Composite computed using vs-RHP split tool ratings where available">vR</th>
@@ -120,11 +170,13 @@
         <th data-sort="num">Spd</th>
         <th data-sort="num">Def</th>
         <th data-sort="num" title="Real observed Zone Rating from actual innings played (10+ G, most recent stats year) — preferred over the scouting-tool Def grade when available">ZR</th>
-        <th class="left" title="Every position this player currently grades 65/80 or higher at — a quick check for who can play the field vs. who's a DH-only bat.">Viable Positions</th>
+        <th class="left minor-general-fit" title="Now, position reps, and uncertain tool-improvement paths; CF/SS include range requirements. Defensive screening only.">Fielding Fit</th>
         <th data-sort="num">Surplus</th>
+        <th data-sort="num" title="Projected surplus minus original signing bonus. Uses the original cost, even for players later traded.">Profit/Loss</th>
+        <th data-sort="num" title="Gain or loss divided by original signing bonus × 100. Undefined for a $0 signing bonus.">Profit %</th>
         <th data-sort="num" title="Best single projected year at expected grade — quality independent of remaining runway">Peak Yr</th>
-        <th data-sort="num" title="-100 to 100: how well this player's skills match your home park's factors, scored on POTENTIAL tools since every player here is a minor leaguer.">Park Fit</th>
-        <th data-sort="num" title="Estimated $ swing in Long-Term Surplus from park fit alone">Park Value</th>
+        <th data-sort="num" title="Relative fit, -100 to +100; 0 is average-tool alignment, not a neutral park effect. Minor leaguers use potential tools, pro rows current tools; pitchers prefer observed GB/K/BB with 150+ overall BF. Tools-only pitcher fit is a rough Movement/Control proxy. Switch-hitter fit assumes equal batting-side exposure. Excludes fielding, dimensions, WAR and dollars.">Park Fit</th>
+        <th data-sort="num" title="Configured home HR factor versus neutral, by batter hand; pitchers show HR allowed. Switch hitters show both sides. Hover for AVG/2B/3B factors. Not a surplus adjustment.">Home HR Δ</th>
         <th data-sort="str">Promo</th>
         <th class="left">Type</th>
         <th class="left">Notes</th>
@@ -132,7 +184,7 @@
     </thead>
     <tbody>
       {% for p in roster.hitters %}
-      <tr data-level="{{ p.level_num }}" data-pos="{{ p.pos }}" data-40man="{{ '1' if p.on_40man else '0' }}" data-r5="{{ '1' if p.rule5 else '0' }}" data-pro="{{ '1' if p.is_pro else '0' }}" data-ptype="{{ p.personality_type_class }}" data-dev-good="{{ '1' if p.dev_good else '' }}" data-dev-bad="{{ '1' if p.dev_bad else '' }}" data-historic-pace="{{ '1' if p.is_historic_pace else '' }}">
+      <tr data-defensive-paths='{{ p.defensive_paths|default({})|tojson }}' data-eligibility='{{ p.position_eligibility|tojson }}' data-level="{{ p.level_num }}" data-pos="{{ p.pos }}" data-40man="{{ '1' if p.on_40man else '0' }}" data-r5="{{ '1' if p.rule5 else '0' }}" data-pro="{{ '1' if p.is_pro else '0' }}" data-ptype="{{ p.personality_type_class }}" data-dev-good="{{ '1' if p.dev_good else '' }}" data-dev-bad="{{ '1' if p.dev_bad else '' }}" data-historic-pace="{{ '1' if p.is_historic_pace else '' }}">
         <td data-sort-value="{{ p.level_num }}"><span class="level-badge level-{{ p.level|lower|replace('-','') }}">{{ p.level }}</span>{% if p.long_horizon %} <span title="Real level puts this player at fv_calc's longest development-horizon tier (3.5+ years to MLB) — treat Surplus as more speculative than a near-ready prospect's">⏳</span>{% endif %}</td>
         <td class="team-cell" data-sort-value="{{ p.team_id or 0 }}">{% if p.team_id %}<a href="/team/{{ p.team_id }}" title="{{ affiliate_names.get(p.team_id, '') }}"><img class="tm-logo-col" src="/team-logo/{{ p.team_id }}" alt="{{ affiliate_names.get(p.team_id, '') }}" loading="lazy" onerror="this.remove()"></a>{% endif %}</td>
         <td class="left" data-sort-value="{{ p._pos_sort }}">{{ p.pos }}</td>
@@ -142,6 +194,7 @@
           {% if p.is_historic_pace %}<span class="pace-badge pace-historic"{% if p.pace_confidence == 'Low' %} style="opacity:0.6"{% endif %} title="On pace for {{ p.war_pace }} WAR this season ({{ p.pace_confidence }} confidence)">🔥 {{ p.war_pace }}</span>{% endif %}
         </td>
         <td class="age-cell" data-level="{{ p.level_num }}" data-age="{{ p.age }}">{{ p.age }}</td>
+        {{ draft_history_cells(p) }}
         <td>{{ p.bt }}</td>
         <td>{% if p.composite %}<span class="ovr-color" data-g="{{ p.composite }}">{{ p.composite }}</span>{% else %}—{% endif %}</td>
         <td>{% if p.vr is not none %}<span class="ovr-color" data-g="{{ p.vr }}">{{ p.vr|round|int }}</span>{% else %}—{% endif %}</td>
@@ -160,16 +213,17 @@
         <td>{% if p.spd %}<span class="ovr-color" data-g="{{ p.spd }}">{{ p.spd }}</span>{% else %}—{% endif %}</td>
         <td>{% if p.def %}<span class="ovr-color" data-g="{{ p.def }}">{{ p.def }}</span>{% else %}—{% endif %}</td>
         <td class="{{ 'pos' if p.zr and p.zr > 0 else 'neg' if p.zr and p.zr < 0 else '' }}">{{ p.zr if p.zr is not none else '—' }}</td>
-        <td class="left" style="font-size:12px">{{ p.viable_positions|join(", ") if p.viable_positions else '—' }}</td>
+        <td class="left minor-general-fit" style="font-size:12px">{{ eligibility_badges(p.position_eligibility) if p.position_eligibility else (p.viable_positions|join(", ") if p.viable_positions else '—') }}</td>
         <td>{% if p.surplus is not none and p.surplus > 0 %}${{ p.surplus }}{{ money_unit }}{% else %}—{% endif %}</td>
+        {{ profit_cells(p) }}
         <td>{% if p.peak_surplus is not none and p.peak_surplus > 0 %}${{ p.peak_surplus }}{{ money_unit }}{% else %}—{% endif %}</td>
         <td class="{{ 'pos' if p.park_fit and p.park_fit > 0 else 'neg' if p.park_fit and p.park_fit < 0 else '' }}">{{ p.park_fit if p.park_fit is not none else '—' }}</td>
-        <td class="{{ 'pos' if p.park_value and p.park_value > 0 else 'neg' if p.park_value and p.park_value < 0 else '' }}">{{ '$' + p.park_value|string + money_unit if p.park_value is not none else '—' }}</td>
+        {{ home_park_cell(p) }}
         <td>{% if p.promo and p.promo.tier in ('ready', 'knocking') %}<span class="promo-badge promo-{{ p.promo.tier }}" title="{{ p.promo.reasons|join('; ') }}">{{ p.promo.label }}</span>{% elif p.demotion %}<span class="promo-badge promo-{{ p.demotion.tier }}" title="{{ p.demotion.reasons|join('; ') }}">{{ p.demotion.label }}</span>{% else %}{% endif %}</td>
-        <td class="left"><span class="ptype-{{ p.personality_type_class }}">{{ p.personality_type }}</span></td>
+        <td class="left"><span class="ptype-{{ p.personality_type_class }}" title="{{ p.personality_evidence|default('') }}">{{ p.personality_type }}</span></td>
         <td class="left pers-notes" style="font-size:12px">
           {%- if p.buffs %}<span class="buff">{{ p.buffs|join(", ") }}</span>{% endif -%}
-          {%- if p.buffs and p.concerns %}<br>{% endif -%}
+          {%- if p.buffs and p.concerns %} · {% endif -%}
           {%- if p.concerns %}<span class="concern">{{ p.concerns|join(", ") }}</span>{% endif -%}
           {%- if not p.buffs and not p.concerns %}<span style="color:var(--text-dim)">—</span>{% endif -%}
         </td>
@@ -177,16 +231,23 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 
   {# Pitchers table #}
+  <div class="minor-table-scroll" tabindex="0" role="region" aria-label="Minor-league pitchers; scroll horizontally for more columns" hidden>
   <table id="org-pitchers-table" class="roster-tab-table sortable" data-roster-tab="pitchers" style="display:none">
+    <caption class="minor-path-caption" hidden>Pitcher conversion candidates</caption>
     <thead>
       <tr>
         <th data-sort="str">Level</th>
         <th data-sort="str" title="Affiliate this player is currently assigned to">Team</th>
         <th data-sort="pos" class="left">Role</th>
-        <th data-sort="str" class="left">Name</th>
+        <th data-sort="str" class="left">Name</th><th class="left minor-general-fit">Fielding Fit</th>
         <th data-sort="num" data-sort-best="low">Age</th>
+        <th data-sort="num" class="minor-draft-history" title="Original draft year or international amateur signing year">Year</th>
+        <th data-sort="str" class="minor-draft-history" title="Team that originally drafted the player or signed him as an international amateur; later trades do not change this">Acq Team</th>
+        <th data-sort="draft" class="left minor-draft-history" title="Original draft or international amateur signing, including players later traded. Sorts by year first, then overall draft pick; click again to reverse. Missing details sort last.">How Acquired</th>
+        <th data-sort="num" class="minor-draft-history" title="Original signing bonus. Unreported international bonuses are assumed $0 scouting discoveries; unreported draft bonuses remain blank. Not a bonus demand or slot estimate.">Signing Bonus</th>
         <th data-sort="str">T</th>
         <th data-sort="num">Comp</th>
         <th data-sort="num" title="Composite computed using vs-RHP split tool ratings where available">vR</th>
@@ -201,9 +262,11 @@
         <th data-sort="num">Stm</th>
         <th data-sort="num">Pit</th>
         <th data-sort="num">Surplus</th>
+        <th data-sort="num" title="Projected surplus minus original signing bonus. Uses the original cost, even for players later traded.">Profit/Loss</th>
+        <th data-sort="num" title="Gain or loss divided by original signing bonus × 100. Undefined for a $0 signing bonus.">Profit %</th>
         <th data-sort="num" title="Best single projected year at expected grade — quality independent of remaining runway">Peak Yr</th>
         <th data-sort="num" title="-100 to 100: how well this player's skills match your home park's factors. Real observed GB%/K%/BB% when available (150+ BF), scouting tools (on POTENTIAL, since every player here is a minor leaguer) otherwise.">Park Fit</th>
-        <th data-sort="num" title="Estimated $ swing in Long-Term Surplus from park fit alone">Park Value</th>
+        <th data-sort="num" title="Configured home HR factor versus neutral, by batter hand; pitchers show HR allowed. Switch hitters show both sides. Hover for AVG/2B/3B factors. Not a surplus adjustment.">Home HR Δ</th>
         <th data-sort="str">Promo</th>
         <th class="left">Type</th>
         <th class="left">Notes</th>
@@ -211,7 +274,7 @@
     </thead>
     <tbody>
       {% for p in roster.pitchers %}
-      <tr data-level="{{ p.level_num }}" data-pos="{{ p.pos }}" data-40man="{{ '1' if p.on_40man else '0' }}" data-r5="{{ '1' if p.rule5 else '0' }}" data-pro="{{ '1' if p.is_pro else '0' }}" data-ptype="{{ p.personality_type_class }}" data-dev-good="{{ '1' if p.dev_good else '' }}" data-dev-bad="{{ '1' if p.dev_bad else '' }}" data-historic-pace="{{ '1' if p.is_historic_pace else '' }}">
+      <tr data-defensive-paths='{{ p.defensive_paths|default({})|tojson }}' data-eligibility='{{ p.position_eligibility|tojson }}' data-level="{{ p.level_num }}" data-pos="{{ p.pos }}" data-40man="{{ '1' if p.on_40man else '0' }}" data-r5="{{ '1' if p.rule5 else '0' }}" data-pro="{{ '1' if p.is_pro else '0' }}" data-ptype="{{ p.personality_type_class }}" data-dev-good="{{ '1' if p.dev_good else '' }}" data-dev-bad="{{ '1' if p.dev_bad else '' }}" data-historic-pace="{{ '1' if p.is_historic_pace else '' }}">
         <td data-sort-value="{{ p.level_num }}"><span class="level-badge level-{{ p.level|lower|replace('-','') }}">{{ p.level }}</span>{% if p.long_horizon %} <span title="Real level puts this player at fv_calc's longest development-horizon tier (3.5+ years to MLB) — treat Surplus as more speculative than a near-ready prospect's">⏳</span>{% endif %}</td>
         <td class="team-cell" data-sort-value="{{ p.team_id or 0 }}">{% if p.team_id %}<a href="/team/{{ p.team_id }}" title="{{ affiliate_names.get(p.team_id, '') }}"><img class="tm-logo-col" src="/team-logo/{{ p.team_id }}" alt="{{ affiliate_names.get(p.team_id, '') }}" loading="lazy" onerror="this.remove()"></a>{% endif %}</td>
         <td class="left" data-sort-value="{{ p._pos_sort }}">{{ p.pos }}</td>
@@ -220,7 +283,9 @@
           {% if p.on_40man %}<span class="badge-40man" title="On 40-man roster">40</span>{% endif %}
           {% if p.is_historic_pace %}<span class="pace-badge pace-historic"{% if p.pace_confidence == 'Low' %} style="opacity:0.6"{% endif %} title="On pace for {{ p.war_pace }} WAR this season ({{ p.pace_confidence }} confidence)">🔥 {{ p.war_pace }}</span>{% endif %}
         </td>
+        <td class="left eligibility-col minor-general-fit">{{ eligibility_badges(p.position_eligibility) }}</td>
         <td class="age-cell" data-level="{{ p.level_num }}" data-age="{{ p.age }}">{{ p.age }}</td>
+        {{ draft_history_cells(p) }}
         <td>{{ p.bt.split('/')[1] if '/' in p.bt else p.bt }}</td>
         <td>{% if p.composite %}<span class="ovr-color" data-g="{{ p.composite }}">{{ p.composite }}</span>{% else %}—{% endif %}</td>
         <td>{% if p.vr is not none %}<span class="ovr-color" data-g="{{ p.vr }}">{{ p.vr|round|int }}</span>{% else %}—{% endif %}</td>
@@ -235,14 +300,15 @@
         <td>{% if p.stm %}<span class="ovr-color" data-g="{{ p.stm }}">{{ p.stm }}</span>{% else %}—{% endif %}</td>
         <td>{{ p.pitches or '—' }}</td>
         <td>{% if p.surplus is not none and p.surplus > 0 %}${{ p.surplus }}{{ money_unit }}{% else %}—{% endif %}</td>
+        {{ profit_cells(p) }}
         <td>{% if p.peak_surplus is not none and p.peak_surplus > 0 %}${{ p.peak_surplus }}{{ money_unit }}{% else %}—{% endif %}</td>
         <td class="{{ 'pos' if p.park_fit and p.park_fit > 0 else 'neg' if p.park_fit and p.park_fit < 0 else '' }}">{{ p.park_fit if p.park_fit is not none else '—' }}</td>
-        <td class="{{ 'pos' if p.park_value and p.park_value > 0 else 'neg' if p.park_value and p.park_value < 0 else '' }}">{{ '$' + p.park_value|string + money_unit if p.park_value is not none else '—' }}</td>
+        {{ home_park_cell(p) }}
         <td>{% if p.promo and p.promo.tier in ('ready', 'knocking') %}<span class="promo-badge promo-{{ p.promo.tier }}" title="{{ p.promo.reasons|join('; ') }}">{{ p.promo.label }}</span>{% elif p.demotion %}<span class="promo-badge promo-{{ p.demotion.tier }}" title="{{ p.demotion.reasons|join('; ') }}">{{ p.demotion.label }}</span>{% else %}{% endif %}</td>
-        <td class="left"><span class="ptype-{{ p.personality_type_class }}">{{ p.personality_type }}</span></td>
+        <td class="left"><span class="ptype-{{ p.personality_type_class }}" title="{{ p.personality_evidence|default('') }}">{{ p.personality_type }}</span></td>
         <td class="left pers-notes" style="font-size:12px">
           {%- if p.buffs %}<span class="buff">{{ p.buffs|join(", ") }}</span>{% endif -%}
-          {%- if p.buffs and p.concerns %}<br>{% endif -%}
+          {%- if p.buffs and p.concerns %} · {% endif -%}
           {%- if p.concerns %}<span class="concern">{{ p.concerns|join(", ") }}</span>{% endif -%}
           {%- if not p.buffs and not p.concerns %}<span style="color:var(--text-dim)">—</span>{% endif -%}
         </td>
@@ -250,9 +316,29 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
+  <p id="minor-filter-empty" class="text-dim" hidden>No players match these filters. Try another level or include older candidates and longer shots.</p>
 </div>
 
 <style>
+.minor-table-scroll { max-width:100%; max-height:75vh; overflow:auto; scrollbar-color:var(--text-dim) var(--surface); margin-bottom:12px; }
+.minor-table-scroll[hidden] { display:none; }
+.minor-table-scroll:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.roster-tab-table th, .roster-tab-table td { white-space:nowrap; }
+.roster-tab-table thead th { position:sticky; top:0; background:var(--surface); z-index:1; }
+.roster-tab-table .position-eligibility { flex-wrap:nowrap; max-width:none; }
+.roster-tab-table .eligibility-col { max-width:none; white-space:nowrap; }
+.minor-path-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:16px 0 8px; font-size:12px; }
+.minor-path-controls label { display:flex; align-items:center; gap:4px; cursor:pointer; }
+.minor-path-controls > span { font-weight:600; margin-right:4px; }
+.minor-path-summary { font-size:12px; line-height:1.6; max-width:85ch; margin:8px 0 12px; color:var(--text-dim); }
+.minor-path-caption { text-align:left; padding:12px 0 8px; font-weight:600; }
+.minor-path-caption[hidden] { display:none; }
+#minor-roster-tabs[hidden] { display:none; }
+.minor-general-fit[hidden], #minor-path-pitcher-csv[hidden] { display:none; }
+.minor-path-column { white-space:nowrap; }
+.minor-draft-history { white-space:nowrap; }
+.minor-path-controls button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .level-badge {
   font-size: 11px;
   font-weight: 600;
@@ -293,6 +379,7 @@
 .age-old { color: #f44336; font-weight: 600; }
 </style>
 
+{% if active_league_slug == 'ppl' %}<script src="{{ url_for('static', filename='minor_defensive_paths.js') }}"></script>{% endif %}
 <script>
 // Age norms by level (what's typical for that level)
 var LEVEL_AGE_NORM = {'2': 25, '3': 23, '4': 22, '5': 20, '6': 19, '8': 18, '0': 18};
@@ -300,7 +387,7 @@ var LEVEL_AGE_NORM = {'2': 25, '3': 23, '4': 22, '5': 20, '6': 19, '8': 18, '0':
 // Position options per tab
 var POS_OPTIONS = {
   hitters: ['All', 'C', '1B', '2B', '3B', 'SS', 'LF', 'CF', 'RF', 'OF'],
-  pitchers: ['All', 'SP', 'RP']
+  pitchers: ['All', 'SP', 'RP', 'C', '1B', '2B', '3B', 'SS', 'LF', 'CF', 'RF', 'OF']
 };
 var currentTab = 'hitters';
 
@@ -362,6 +449,8 @@ function applyFilters() {
   var rule5Only = document.getElementById('rule5-filter').checked;
   var showPro = document.getElementById('pro-filter').checked;
   var visibleCount = 0;
+  var pathPosition = typeof MinorDefensivePaths !== 'undefined' ? MinorDefensivePaths.sync() : null;
+  var total = 0;
 
   // Dimming applies to every row, including whichever tab isn't currently
   // shown, so it's already correct the moment you switch tabs.
@@ -377,7 +466,10 @@ function applyFilters() {
 
   // Get the currently visible table
   document.querySelectorAll('.roster-tab-table').forEach(function(table) {
+    table.style.display = pathPosition || table.dataset.rosterTab === currentTab ? '' : 'none';
+    table.closest('.minor-table-scroll').hidden = table.style.display === 'none';
     if (table.style.display === 'none') return;
+    total += table.tBodies[0].rows.length;
     table.querySelectorAll('tbody tr').forEach(function(tr) {
       var show = true;
       // Level filter
@@ -385,7 +477,13 @@ function applyFilters() {
       // Position filter
       if (show && posFilter !== 'all') {
         var rowPos = tr.dataset.pos;
-        if (posFilter === 'OF') {
+        var eligibilityMode=document.getElementById('eligibility-mode');
+        if (pathPosition) {
+          if (!MinorDefensivePaths.matches(tr,pathPosition,eligibilityMode.value)) show=false;
+        } else if (eligibilityMode && eligibilityMode.value!=='listed' && posFilter!=='SP' && posFilter!=='RP') {
+          var eligibility=JSON.parse(tr.dataset.eligibility || 'null');
+          if (!PositionEligibility.matches(eligibility,posFilter,eligibilityMode.value)) show=false;
+        } else if (posFilter === 'OF') {
           if (rowPos !== 'LF' && rowPos !== 'CF' && rowPos !== 'RF' && rowPos !== 'OF') show = false;
         } else {
           if (rowPos !== posFilter) show = false;
@@ -406,12 +504,8 @@ function applyFilters() {
 
   // Update count display
   var countEl = document.getElementById('filter-count');
-  var total = document.querySelector('.roster-tab-table:not([style*="display: none"]) tbody').querySelectorAll('tr').length;
-  if (activeLevel !== 'all' || posFilter !== 'all' || fortyOnly || showPro) {
-    countEl.textContent = 'Showing ' + visibleCount + ' of ' + total;
-  } else {
-    countEl.textContent = '';
-  }
+  countEl.textContent = 'Showing ' + visibleCount + ' of ' + total;
+  document.getElementById('minor-filter-empty').hidden = visibleCount > 0;
 }
 
 function switchMinorsTab(btn, tab) {

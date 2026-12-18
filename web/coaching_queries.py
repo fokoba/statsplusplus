@@ -110,7 +110,110 @@ def compute_composite(d):
     return round(primary_score * PRIMARY_WEIGHT + sec_avg * SECONDARY_WEIGHT)
 
 
-LEVEL_ORDER = ["MLB", "AAA", "AA", "A", "A-Short", "Rookie", "Indy", "Intl"]
+LEVEL_ORDER = ["MLB", "AAA", "AA", "A", "A-Short", "B", "C", "R", "Rookie", "Indy", "Intl"]
+
+# Transparent planning weights, not OOTP effect sizes. Keep chemistry separate:
+# the export does not quantify how each relationship changes on-field results.
+PRO_STAFF_WEIGHTS = {
+    "Manager": 20, "Pitching Coach": 25, "Hitting Coach": 25,
+    "Bench Coach": 10, "First Base Coach": 5, "Third Base Coach": 5,
+    "Team Trainer": 10,
+}
+MINOR_STAFF_WEIGHTS = {"Manager": 30, "Pitching Coach": 35, "Hitting Coach": 35}
+
+
+def summarize_staff(staff, level):
+    """Average one composite per required role; report incomplete coverage.
+
+    Duplicate job holders are ambiguous rather than extra votes or a chance
+    to cherry-pick the best score. Missing roles are not treated as zero skill,
+    and incomplete staffs are excluded from the peer rankings.
+    """
+    weights = PRO_STAFF_WEIGHTS if level == "MLB" else MINOR_STAFF_WEIGHTS
+    by_job = defaultdict(list)
+    for coach in staff:
+        by_job[coach.get("job")].append(coach)
+    scores, missing = {}, []
+    for job in weights:
+        holders = by_job[job]
+        score = compute_composite(holders[0]) if len(holders) == 1 else None
+        if score is None:
+            missing.append(job)
+        else:
+            scores[job] = score
+    covered_weight = sum(weights[job] for job in scores)
+    weighted = (round(sum(scores[job] * weights[job] for job in scores) / covered_weight, 1)
+                if covered_weight else None)
+    average = round(sum(scores.values()) / len(scores), 1) if scores else None
+    return {"weighted": weighted, "average": average, "scores": scores,
+            "grade": composite_grade(weighted), "weights": weights,
+            "coverage": covered_weight, "rated_roles": len(scores),
+            "expected_roles": len(weights), "missing": missing,
+            "complete": not missing}
+
+
+def _staff_chemistry(staff):
+    """Count directed works-well/struggles-with links within a single staff."""
+    pairs = []
+    per_coach = {r["coach_key"]: {"buffs": 0, "nerfs": 0} for r in staff}
+    for a in staff:
+        if not a.get("personality_type"):
+            continue
+        for b in staff:
+            if a["coach_key"] == b["coach_key"] or not b.get("personality_type"):
+                continue
+            kind = None
+            if a.get("personality_pos") == b["personality_type"]:
+                kind = "buff"
+            elif a.get("personality_neg") == b["personality_type"]:
+                kind = "nerf"
+            if kind:
+                pairs.append({"a_name": a["name"], "a_job": a["job"],
+                              "b_name": b["name"], "b_job": b["job"], "kind": kind})
+                per_coach[a["coach_key"]]["buffs" if kind == "buff" else "nerfs"] += 1
+    buffs = sum(p["kind"] == "buff" for p in pairs)
+    nerfs = sum(p["kind"] == "nerf" for p in pairs)
+    return {"buffs": buffs, "nerfs": nerfs, "net": buffs - nerfs,
+            "pairs": pairs, "per_coach": per_coach}
+
+
+def get_staff_strength(team_id):
+    """Whole-league, same-level comparisons plus this org's affiliate summaries."""
+    conn = get_db()
+    teams = {r["team_id"]: dict(r) for r in conn.execute("SELECT * FROM teams")}
+    staff_by_team = defaultdict(list)
+    for row in conn.execute("SELECT * FROM personnel WHERE team_id IS NOT NULL"):
+        staff_by_team[row["team_id"]].append(dict(row))
+    mlb_ids = set(mlb_team_ids())
+    summaries = []
+    for tid, team in teams.items():
+        if tid not in mlb_ids and team["parent_team_id"] not in mlb_ids:
+            continue
+        staff = staff_by_team[tid]
+        levels = {c["level"] for c in staff if c["job"] in MINOR_STAFF_WEIGHTS and c["level"]}
+        level = "MLB" if tid in mlb_ids else next(iter(levels)) if len(levels) == 1 else "Unknown"
+        s = summarize_staff(staff, level)
+        s.update(team_id=tid, team_name=team["name"], level=level,
+                 chemistry=_staff_chemistry(staff), rank=None, peer_count=0,
+                 imported_at=max((c.get("uploaded_at") or "" for c in staff), default=""))
+        summaries.append(s)
+    levels = defaultdict(list)
+    for s in summaries:
+        if s["complete"] and s["level"] != "Unknown":
+            levels[s["level"]].append(s)
+    for s in summaries:
+        peers = levels[s["level"]]
+        s["peer_count"] = len(peers)
+        if s["complete"] and s["level"] != "Unknown":
+            s["rank"] = 1 + sum(p["weighted"] > s["weighted"] for p in peers)
+    org = [s for s in summaries if s["team_id"] == team_id or
+           teams[s["team_id"]]["parent_team_id"] == team_id]
+    org.sort(key=lambda s: (_level_sort_key(s["level"]), s["team_name"]))
+    league = sorted((s for s in summaries if s["level"] == "MLB"),
+                    key=lambda s: (not s["complete"], -(s["weighted"] or 0), s["team_name"]))
+    return {"pro": next((s for s in org if s["team_id"] == team_id), None),
+            "org": org, "league": league,
+            "pro_weights": PRO_STAFF_WEIGHTS, "minor_weights": MINOR_STAFF_WEIGHTS}
 
 # Role -> which rating fields matter for that job, driving both which
 # columns a role-group table shows and which fields get the tier coloring.
@@ -262,27 +365,7 @@ def get_staff_chemistry(team_id):
         (team_id,),
     ).fetchall()
 
-    pairs = []
-    per_coach = {r[0]: {"buffs": 0, "nerfs": 0} for r in staff}
-    for a_key, a_name, a_job, a_type, a_pos, a_neg in staff:
-        if not a_type:
-            continue
-        for b_key, b_name, b_job, b_type, _, _ in staff:
-            if b_key == a_key or not b_type:
-                continue
-            if a_pos and b_type == a_pos:
-                pairs.append({"a_name": a_name, "a_job": a_job, "b_name": b_name,
-                              "b_job": b_job, "kind": "buff"})
-                per_coach[a_key]["buffs"] += 1
-            elif a_neg and b_type == a_neg:
-                pairs.append({"a_name": a_name, "a_job": a_job, "b_name": b_name,
-                              "b_job": b_job, "kind": "nerf"})
-                per_coach[a_key]["nerfs"] += 1
-
-    buffs = sum(1 for p in pairs if p["kind"] == "buff")
-    nerfs = sum(1 for p in pairs if p["kind"] == "nerf")
-    return {"buffs": buffs, "nerfs": nerfs, "net": buffs - nerfs,
-            "pairs": pairs, "per_coach": per_coach}
+    return _staff_chemistry([dict(r) for r in staff])
 
 
 def get_league_chemistry():

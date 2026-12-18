@@ -84,7 +84,7 @@ def get_moneyball(team_id=None):
     rows = conn.execute(
         f"""SELECT p.player_id, p.name, p.team_id FROM players p
             JOIN contracts c ON c.player_id = p.player_id
-            WHERE p.level='1' AND p.team_id IN ({qs}) AND c.is_major=1""",
+            WHERE p.level='1' AND p.is_active=1 AND p.team_id IN ({qs}) AND c.is_major=1""",
         list(tids),
     ).fetchall()
 

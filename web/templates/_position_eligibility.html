@@ -1,0 +1,29 @@
+{% macro eligibility_badges(e) -%}
+{% if e %}<span class="position-eligibility" title="Defensive screening only; listed position, FV and surplus are unchanged.">
+{% for pos in ['SS','CF','C','2B','3B','RF','LF','1B'] %}
+{% set d=e.positions[pos] %}
+{% if d.state in ['ready','experience','training','borderline','scouting'] %}
+<span class="eligibility-badge eligibility-{{ d.state }}" title="{{ d.label }} · Current {{ d.current if d.current is not none else 'unreported' }} / position potential {{ d.potential if d.potential is not none else 'unreported' }}{% if d.range is not none %} · range {{ d.range }}{% endif %}{% if pos=='C' %} · Blocking {{ d.blocking if d.blocking is not none else '—' }} / Framing {{ d.framing if d.framing is not none else '—' }} / Arm {{ d.arm if d.arm is not none else '—' }} · Elite target 70 C / 65 Blk / 70 Frm / 65 Arm{% endif %}">{{ pos }} {{ {'ready':'now','experience':'reps','training':'train','borderline':'borderline','scouting':'scout'}[d.state] }}</span>
+{% endif %}{% endfor %}
+{% if not e.discovery_positions %}<span class="text-dim">—</span>{% endif %}
+{% if e.conversion and e.discovery_positions %}<span class="eligibility-conversion" title="Listed pitcher: fielding fit does not establish a playable bat.">conversion</span>{% endif %}
+</span>{% else %}<span class="text-dim">—</span>{% endif %}
+{%- endmacro %}
+
+{% macro eligibility_panel(e, pid) %}
+{% if e %}
+<details class="panel eligibility-panel" id="position-eligibility-panel">
+  <summary><strong>Defensive Eligibility</strong> {{ eligibility_badges(e) }}</summary>
+  <p class="text-dim eligibility-note">Now = current position and supporting tools meet the target. Reps = exported position potential meets it with current tools. Train = a route requiring uncertain tool improvements. Scout = tools suggest a lead, but position potential is unreported. Elite C guide: 70 C / 65 blocking / 70 framing / 65 arm. CF target 65/70 OFR (70/70 ideal); SS 70/70 IFR. Other positions retain the 65-grade screening target. These are defensive targets, not guarantees of positive ZR or major-league hitting.</p>
+  {% if e.conversion %}<p class="eligibility-note">Listed pitcher: evaluate the bat separately before considering a conversion. Batting potential (Contact / Gap / Power / Eye): {% for tool in ['cntct','gap','pow','eye'] %}{{ e.bat_potential_tools[tool] if e.bat_potential_tools[tool] is not none else '—' }}{% if not loop.last %} / {% endif %}{% endfor %}.</p>{% endif %}
+  <div class="eligibility-table-scroll"><table class="eligibility-detail-table">
+  <thead><tr><th>Position</th><th>Current</th><th>Position Pot</th><th>Range / C Tools</th><th>Assessment</th><th class="left">Notes</th></tr></thead>
+  <tbody>{% for pos,d in e.positions.items() %}<tr data-eligibility-position="{{ pos }}" data-state="{{ d.state }}">
+  <td>{{ pos }}</td><td>{{ d.current if d.current is not none else '—' }}</td><td>{{ d.potential if d.potential is not none else '—' }}</td>
+  <td>{% if pos=='C' %}Blk {{ d.blocking if d.blocking is not none else '—' }} / Frm {{ d.framing if d.framing is not none else '—' }} / Arm {{ d.arm if d.arm is not none else '—' }}{% elif d.range_name %}{{ d.range_name }} {{ d.range if d.range is not none else '—' }}{% else %}—{% endif %}</td>
+  <td><span class="eligibility-badge eligibility-{{ d.state }}">{{ d.label }}</span></td><td class="left">{{ d.notes|join(' ') }}{% if d.state in ['training','longer_shot'] and d.runway is not none and d.runway>0 %} Early-focus window: {{ d.runway }} seasons before 24; no successful labs assumed.{% endif %}</td>
+  </tr>{% endfor %}</tbody></table></div>
+  <p class="eligibility-note text-dim">Scouting snapshot: {{ e.snapshot_date or 'unreported' }}. Blank grades stay unknown. No position reassignment or valuation credit is applied. <a href="/position-finder">Compare candidates in Position Finder →</a></p>
+</details>
+{% endif %}
+{% endmacro %}

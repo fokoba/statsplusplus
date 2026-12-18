@@ -1,5 +1,7 @@
 """Player detail query — builds the full player dict for the player page."""
 
+from position_queries import with_position_eligibility
+
 import os, sys, json
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -553,6 +555,7 @@ def _recent_mlb_war(conn, pid, is_pitcher):
     return round(r[0], 1) if r and r[0] is not None else None
 
 
+@with_position_eligibility
 def get_player(pid):
     conn = get_db()
     year = get_cfg().year
@@ -646,9 +649,13 @@ def get_player(pid):
         else:
             p_int, p_ethic, p_greed, p_loy, p_lead = g("int_"), g("wrk_ethic"), g("greed"), g("loy"), g("lead")
 
+        from statsplusplus.evaluation.personality import personality_type_info
+        type_info = personality_type_info(g('personality_type'),p_ethic,p_lead,p_loy,p_greed,p_int,g('adaptability'))
+
         ratings = {"ovr": ovr, "pot": pot, "height": _height_str(height), "bats": bats, "throws": throws,
                    "personality": {"int": _char_label(p_int), "ethic": _char_label(p_ethic),
-                                   "greed": _char_label(p_greed), "loy": _char_label(p_loy), "lead": _char_label(p_lead)},
+                                   "greed": _char_label(p_greed), "loy": _char_label(p_loy), "lead": _char_label(p_lead),
+                                   "adaptability": _char_label(g('adaptability')), "type_info": type_info},
                    "prone": prone if prone else None}
 
         # Simple pure Contact/Gap/Power/Eye weighted average ("Batting
@@ -2297,6 +2304,7 @@ def get_player(pid):
     }
 
 
+@with_position_eligibility
 def get_player_popup(pid):
     """Lightweight player data for hover popup."""
     conn = get_db()
@@ -2450,7 +2458,7 @@ def get_player_popup(pid):
                 ratings["def"] = {"pos": best_def_pos, "grade": best_def_grade}
 
     result = {
-        "name": p["name"], "age": p["age"], "pos": pos_str,
+        "pid": pid, "name": p["name"], "age": p["age"], "pos": pos_str,
         "level": level_str, "team": team_name, "tid": org_id, "team_id": p["team_id"], "is_pitcher": is_pitcher,
         "ovr": r["ovr"] if r else None, "pot": r["pot"] if r else None,
         "height": _height_str(r["height"]) if r and r["height"] else None,

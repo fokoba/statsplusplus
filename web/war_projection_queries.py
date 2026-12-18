@@ -20,6 +20,7 @@ from statsplusplus.evaluation.constants import load_model_weights
 from statsplusplus.evaluation.woba import player_woba
 from statsplusplus.utils.positions import POSITIONAL_WAR_ADJUSTMENTS, LEVEL_DISPLAY_MAP
 from web_league_context import get_cfg, get_db
+from pha_roster_plan import BASE_RHP_SHARE, SEED, FIELD_MIX, RESPONSIBILITIES
 
 
 TEAM_ID = 6
@@ -29,47 +30,6 @@ DEFAULT_POSITION_AB = 4848     # 8 positions at 606 AB; rest are pitcher/PH AB
 DEFAULT_PH_AB = 64             # pinch-hit work, now inside Ayala's AB
 DEFAULT_TEAM_IP = 1393        # PHA, 1954
 PITCHER_BATTING_AB = DEFAULT_TEAM_AB - DEFAULT_POSITION_AB - DEFAULT_PH_AB
-BASE_RHP_SHARE = 3986 / 6028  # PHA, 1954 plate appearances vs RHP
-
-# The 26-player plan. Roster/workload defaults live here; the *role label*
-# shown on the page is derived at build time from the Depth Chart tab's manual
-# roles (see _role_labels) and only falls back to the text below when a player
-# has no manual role. Synced to Forrest's roles on 2026-11-05. AB sum = 4,912; IP sum = 1,393. The vR fraction is *this player's
-# expected AB mix*, not the team-wide schedule mix.
-SEED = {
-    24747: ("SP1", "SP", 372, None),
-    25181: ("SP2", "SP", 271, None),
-    26188: ("SP3", "SP", 319, None),
-    23856: ("SP4", "SP", 107, None),
-    23601: ("Middle relief", "RP", 65, None),
-    23718: ("Middle relief", "RP", 65, None),
-    25360: ("Middle relief", "RP", 45, None),
-    23663: ("Middle relief", "RP", 45, None),
-    23796: ("Long relief", "RP", 45, None),
-    24627: ("Long relief", "RP", 45, None),
-    25350: ("Long relief", "RP", 14, None),
-    23752: ("C vs R", "C", 375, .88),
-    22403: ("C vs L", "C", 231, .31),
-    24700: ("Everyday 1B", "1B", 550, BASE_RHP_SHARE),
-    25260: ("1B/LF/RF bench", "1B", 100, BASE_RHP_SHARE),
-    24790: ("Everyday 2B", "2B", 530, BASE_RHP_SHARE),
-    26113: ("2B/3B bench", "2B", 90, BASE_RHP_SHARE),
-    23770: ("Everyday 3B", "3B", 550, BASE_RHP_SHARE),
-    25253: ("Everyday SS", "SS", 530, BASE_RHP_SHARE),
-    24460: ("SS bench", "SS", 30, BASE_RHP_SHARE),
-    25180: ("LF vs L", "LF", 206, .10),
-    23672: ("LF vs R", "LF", 400, .95),
-    24366: ("LF bench / core PH", "LF", 164, BASE_RHP_SHARE),
-    25625: ("CF vs R", "CF", 400, .95),
-    26097: ("CF vs L", "CF", 206, .10),
-    27407: ("Everyday RF", "RF", 550, BASE_RHP_SHARE),
-}
-
-# Expected defensive-position shares across each player's fielding work.
-FIELD_MIX = {
-    25260: {"1B": .40, "LF": .30, "RF": .30},
-    26113: {"2B": .50, "3B": .50},
-}
 
 POSITION_CODE = {"C": 2, "1B": 3, "2B": 4, "3B": 5, "SS": 6,
                  "LF": 7, "CF": 8, "RF": 9}
@@ -287,6 +247,10 @@ def _role_labels(team_id: int, games_per_season: int) -> dict:
                 text = f"SP{slots[pid]}" if pid in slots else ("Spot starter" if role == "spot_starter" else "Starter")
             else:
                 text = _RP_ROLE_LABEL.get(role, "Reliever") + (f" (#{slots[pid]})" if pid in slots else "")
+                spec = SEED.get(pid)
+                expected = "long_relief" if pid in (24627, 23937) else "middle_relief"
+                if spec and spec[1] == "RP" and role == expected:
+                    text = spec[0] + (f" (#{slots[pid]})" if pid in slots else "")
             labels.setdefault(pid, []).append((0, text))
     return {pid: " / ".join(t for _, t in sorted(parts)) for pid, parts in labels.items()}
 
@@ -409,6 +373,7 @@ def build_projection(team_id: int, overrides: dict | None = None) -> dict:
         outlook = _in_season_outlook(total, half, obs, ab if ip is None else ip, position, season_pct)
         rows.append({
             "pid": pid, "name": p["name"], "role": role, "position": position,
+            "responsibilities": RESPONSIBILITIES.get(pid, ""),
             "ab": ab, "ip": ip, "vr_share": round(vr_share*100, 1) if vr_share is not None else None,
             "vl_share": round((1-vr_share)*100, 1) if vr_share is not None else None,
             "pa_est": round(pa) if pa is not None else None,

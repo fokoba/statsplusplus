@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "web"))
 sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 
 import queries
+import pytest
 from conftest import TEAM_ID, HITTER_ID, PITCHER_ID, PROSPECT_ID, YEAR
 
 
@@ -41,6 +42,33 @@ def test_get_all_prospects_returns_list():
 def test_get_all_prospects_fv_filter():
     result = queries.get_all_prospects()
     assert all(r["fv"] >= 40 for r in result)
+
+
+@pytest.mark.parametrize("ptype,traits,source,label", [
+    ("Normal", ("H", "N", "L", "L", "H", "N"), "confirmed", "Normal"),
+    (None, ("H", "N", "L", "L", "H", "N"), "inferred", "Negative risk — Selfish possible"),
+    (None, (None,) * 6, "unscouted", "Never Scouted"),
+])
+def test_prospect_personality_matches_shared_policy_without_changing_rankings(db_conn, ptype, traits, source, label):
+    before = [(p["pid"], p["fv"], p["surplus"], p["composite_score"])
+              for p in queries.get_top_prospects()]
+    db_conn.execute("SAVEPOINT prospect_personality")
+    try:
+        db_conn.execute("""UPDATE ratings SET personality_type=?, int_=?, wrk_ethic=?,
+                           lead=?, loy=?, greed=?, adaptability=? WHERE player_id=?""",
+                        (ptype, *traits, PROSPECT_ID))
+        for query in (queries.get_top_prospects, queries.get_all_prospects):
+            p = next(p for p in query() if p["pid"] == PROSPECT_ID)
+            assert p["personality_source"] == source
+            assert p["personality_type"] == label
+            assert p["personality_evidence"]
+            assert p["personality_traits"] == dict(zip(
+                ("intelligence", "work_ethic", "leadership", "loyalty", "ambition", "adaptability"), traits))
+        assert [(p["pid"], p["fv"], p["surplus"], p["composite_score"])
+                for p in queries.get_top_prospects()] == before
+    finally:
+        db_conn.execute("ROLLBACK TO prospect_personality")
+        db_conn.execute("RELEASE prospect_personality")
 
 
 # ── get_batting_leaders ──────────────────────────────────────────────────────

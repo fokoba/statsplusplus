@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from '_position_eligibility.html' import eligibility_panel %}
 
 {# Grade bar: label chip (darkened tier color) + current fill + potential fill #}
 {% macro grade(cur, fut=None) %}
@@ -171,8 +172,9 @@
 <div class="panel">
   {% set pers = p.ratings.personality %}
   <h2>Character</h2>
+  {% if pers.type_info %}<p><span class="ptype-{{ pers.type_info['class'] }}" title="{{ pers.type_info.evidence }}">{{ pers.type_info.label }}</span></p>{% endif %}
   <table class="grade-table"><tbody>
-    {% for label, key in [("Intelligence", "int"), ("Work Ethic", "ethic"), ("Greed", "greed"), ("Loyalty", "loy"), ("Leadership", "lead")] %}
+    {% for label, key in [("Intelligence", "int"), ("Work Ethic", "ethic"), ("Greed", "greed"), ("Loyalty", "loy"), ("Leadership", "lead"), ("Adaptability", "adaptability")] %}
     {% if pers[key] %}
     {% set v = pers[key] %}
     {% set pcls = "char-pill-vh" if v == "Very High" else "char-pill-h" if v == "High" else "char-pill-l" if v == "Low" else "char-pill-vl" if v == "Very Low" else "char-pill-n" %}
@@ -565,7 +567,7 @@
     <span class="pace-current">{{ p.war_pace.war_to_date }} WAR through {{ p.war_pace.sample }} {{ p.war_pace.sample_unit }} ({{ p.war_pace.year }})</span>
     <span class="pace-arrow">→</span>
     <span class="pace-projected {% if p.war_pace.is_historic %}pace-historic-text{% endif %}">{{ p.war_pace.pace_war }} WAR pace</span>
-    <span class="info-tip" title="Prorated to a {{ p.war_pace.games_per_season }}-game full season for this league.">ⓘ</span>
+    <span class="info-tip" title="Prorated to a {{ p.war_pace.games_per_season }}-game full season for this league.{% if p.war_pace.team_games_played %} Based on {{ p.war_pace.team_games_played }} team games played, preserving actual pitching usage.{% endif %}">ⓘ</span>
     <span style="font-size:10px; font-weight:400; color:var(--text-dim)" title="Confidence based on how far past the minimum trusted sample ({{ p.war_pace.sample_unit }}) this player's sample is.">({{ p.war_pace.pace_confidence }} confidence)</span>
   </div>
   {% if p.pace_surplus_detail %}
@@ -657,14 +659,14 @@
   </div>
   {% endif %}
   {% if p.composite_score %}
-  <div class="summary-item" title="Tool-weighted player grade on the 20-80 scouting scale. Composite reflects current tools; Ceiling reflects maximum potential if all tools develop.">
+  <div class="summary-item" title="League-calibrated current grade on the 20-80 scale; overall MLB grades can blend observed production. Ceiling uses potential tools in the same run environment, not assumed lab successes.">
     <span class="label">Comp / Ceil</span>
     <span class="value"><span class="ovr-color" data-g="{{ p.composite_score }}">{{ p.composite_score }}</span>{% if p.tool_only_score and p.tool_only_score != p.composite_score %} <span style="font-size:11px; font-weight:400; color:#999" title="Pure tool grade (no stat blend)">({{ p.tool_only_score }})</span>{% endif %} / <span class="ovr-color" data-g="{{ p.true_ceiling or p.ceiling_score }}">{{ p.true_ceiling or p.ceiling_score }}</span></span>
   </div>
   {% endif %}
   {% if p.ratings and (p.ratings.ovr or p.ratings.pot) %}
   <div class="summary-item">
-    <span class="label">Ovr / Pot</span>
+    <span class="label">Scouted Ovr / Pot</span>
     <span class="value"><span class="ovr-color" data-g="{{ p.ratings.ovr }}">{{ p.ratings.ovr }}</span> / <span class="ovr-color" data-g="{{ p.ratings.pot }}">{{ p.ratings.pot }}</span></span>
   </div>
   {% endif %}
@@ -739,6 +741,9 @@
   {% endif %}
   {% endif %}
 </div>
+
+{% include '_rating_environment.html' %}
+{{ eligibility_panel(p.position_eligibility, p.pid) }}
 
 {% set has_stats = p.bat_stats or p.pit_stats or p.milb_bat_stats or p.milb_pit_stats %}
 

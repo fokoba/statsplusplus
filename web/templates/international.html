@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_position_eligibility.html" import eligibility_badges %}
 {% block content %}
 {% macro money(v) -%}{%- if v is none -%}–{%- else -%}${{ '%.1f'|format(v / divisor) }}{{ unit|lower }}{%- endif -%}{%- endmacro %}
 
@@ -140,7 +141,7 @@
           data-low="{{ r.bids.low }}" data-avg="{{ r.bids.avg }}" data-high="{{ r.bids.high }}" data-mixed="{{ r.plan_bid or 0 }}"
           data-name="{{ r.name|lower }}" data-ptype="{{ r.personality.type_class }}" data-signed="{{ 1 if r.signed else 0 }}">
         <td><input type="checkbox" class="intl-pick"></td>
-        <td><a href="/player/{{ r.pid }}">{{ r.name }}</a></td>
+        <td><a class="player-link" href="/player/{{ r.pid }}">{{ r.name }}</a> {% if r.position_eligibility %}{{ eligibility_badges(r.position_eligibility) }}{% endif %}</td>
         <td data-sort-value="0">{{ r.pos }}</td>
         <td>{{ r.age }}</td>
         {% for p in r.per %}
@@ -155,7 +156,7 @@
         <td>{{ r.blend.risk }}</td>
         {% set pz = r.personality %}
         <td class="intl-traits" data-sort-value="{{ pz.known }}">{% if pz.known == 0 %}<span class="intl-dim">unknown</span>{% else %}{% for b in pz.buffs %}<span class="intl-buff">{{ b }}</span>{% endfor %}{% for c in pz.concerns %}<span class="intl-concern">{{ c }}</span>{% endfor %}{% if not pz.buffs and not pz.concerns %}<span class="intl-dim">average ({{ pz.known }}/6 known)</span>{% endif %}{% endif %}</td>
-        <td class="intl-type intl-type-{{ pz.type_class }}">{{ pz.type }}</td>
+        <td class="intl-type intl-type-{{ pz.type_class }}" title="{{ pz.evidence|default('') }}">{{ pz.type }}</td>
         <td data-sort-value="{{ r.conf }}" class="intl-conf intl-conf-{{ r.conf }}">{{ r.conf_label }}</td>
         <td data-sort-value="{{ r.spread }}">{{ r.spread }}</td>
         <td data-sort-value="{{ r.blend.surplus }}"><strong>{{ money(r.blend.surplus) }}</strong></td>
@@ -163,7 +164,7 @@
         <td data-sort-value="{{ r.bids.low }}">{{ money(r.bids.low) }}</td>
         <td data-sort-value="{{ r.bids.avg }}">{{ money(r.bids.avg) }}</td>
         <td data-sort-value="{{ r.bids.high }}">{{ money(r.bids.high) }}</td>
-        <td data-sort-value="{{ r.plan_bid or 0 }}" class="intl-plan intl-plan-{{ r.plan_tier or 'none' }}" title="{{ r.plan_note }}">{% if r.plan_tier %}<strong>{{ money(r.plan_bid) }}</strong> <span>{{ {'high':'High','avg':'Avg','low':'Low','pinned':'📌 Fixed','depth':'Depth'}[r.plan_tier] }}</span>{% if r.plan_risk_dev or r.plan_risk_other %} <span class="intl-riskflag" title="{{ r.plan_note }}">⚠</span>{% endif %}{% elif r.plan_note %}<span class="intl-dim">{{ 'personality' if 'Likely' in r.plan_note else 'ask too high' }}</span>{% else %}–{% endif %}</td>
+        <td data-sort-value="{{ r.plan_bid or 0 }}" class="intl-plan intl-plan-{{ r.plan_tier or 'none' }}" title="{{ r.plan_note }}">{% if r.plan_tier %}<strong>{{ money(r.plan_bid) }}</strong> <span>{{ {'high':'High','avg':'Avg','low':'Low','pinned':'📌 Fixed','depth':'Depth'}[r.plan_tier] }}</span>{% if r.plan_risk_dev or r.plan_risk_other %} <span class="intl-riskflag" title="{{ r.plan_note }}">⚠</span>{% endif %}{% elif r.plan_note %}<span class="intl-dim">{{ 'personality' if r.plan_excluded_personality else 'ask too high' }}</span>{% else %}–{% endif %}</td>
         <td data-sort-value="{{ r.demand or 0 }}" title="{{ r.difficulty }}">{{ money(r.demand) }}</td>
         <td class="intl-cum" data-sort-value="0">–</td>
         {% if r.signed %}<td class="intl-signed{{ ' intl-ours' if r.signed.team_id == 6 }}">{{ r.signed.team }}</td><td data-sort-value="{{ r.signed.bonus }}">{{ money(r.signed.bonus) }}</td>

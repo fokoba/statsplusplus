@@ -8,6 +8,8 @@ __pycache__/
 # Data (league DBs, configs, logs — user-specific)
 /data/
 /output/
+/docs/private/
+/docs/PHA_ACQUISITION_POLICY.md
 
 # Environment / secrets
 .env

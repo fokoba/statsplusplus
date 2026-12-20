@@ -1,4 +1,4 @@
-"""International multi-scout valuation: parsing, blending, confidence, bids."""
+"""International valuation: parsing, presentation, confidence and bids."""
 import sys
 from pathlib import Path
 
@@ -15,7 +15,7 @@ def test_parse_money():
 
 
 def test_scout_label_from_filename():
-    assert iq.scout_label_from_filename("mlb_x_allcolumns_MIL.csv") == "MIL"
+    assert iq.scout_label_from_filename("mlb_x_allcolumns_BASE.csv") == "BASE"
 
 
 CSV = (
@@ -95,3 +95,65 @@ def test_mixed_plan_pins_and_depth_tier():
     assert r1["plan_tier"] == "pinned" and r1["plan_bid"] == 200_000
     assert r3["plan_tier"] == "depth" and r3["plan_bid"] == max(r3["bids"]["low"], 3_000)
     assert plan["total"] <= 375_000
+
+
+def _presentation_report(monkeypatch, tmp_path, slots=None):
+    store = {
+        "slots": slots if slots is not None else [
+            {"label": f"Private source {i}", "filename": f"private_{i}.csv",
+             "uploaded_at": "2000-01-01", "csv": CSV} for i in range(1, 4)],
+        "cash": 100_000, "buffer": 10_000, "tiers": dict(iq.DEFAULT_TIERS),
+        "pins": {}, "depth_below": 0, "exclude_types": [],
+    }
+    monkeypatch.setattr(iq, "load_store", lambda _: store)
+    monkeypatch.setattr(iq, "_cache", {})
+    monkeypatch.setattr(iq, "_rival_cash", lambda _: None)
+    monkeypatch.setattr(iq, "international_signings", lambda _: {})
+    def evaluate(_, variants):
+        return {v["vid"]: {"composite": 40, "ceiling": 60, "fv": 45,
+                           "risk": "High", "surplus": 60_000, "bucket": "CF"}
+                for v in variants}
+    monkeypatch.setattr(iq, "evaluate_variants", evaluate)
+    return iq.build_report.__wrapped__(tmp_path)
+
+
+def _render_report(report):
+    from flask import Flask, render_template
+    from jinja2 import DictLoader
+    app = Flask(__name__)
+    app.jinja_loader = DictLoader({
+        "international.html": (Path(__file__).resolve().parents[1] /
+                               "web/templates/international.html").read_text(),
+        "base.html": "{% block content %}{% endblock %}{% block scripts %}{% endblock %}",
+        "_position_eligibility.html": "{% macro eligibility_badges(profile) %}{% endmacro %}",
+    })
+    with app.app_context():
+        return render_template("international.html", report=report, unit="k", divisor=1000)
+
+
+def test_report_labels_do_not_expose_source_metadata(monkeypatch, tmp_path):
+    import json
+    report = _presentation_report(monkeypatch, tmp_path)
+    assert [s["label"] for s in report["scouts"]] == ["Report 1", "Report 2", "Report 3"]
+    assert [p["label"] for p in report["rows"][0]["per"]] == ["Report 1", "Report 2", "Report 3"]
+    assert report["rows"][0]["blend"]["surplus"] == 60_000
+    serialized = json.dumps(report)
+    assert "Private source" not in serialized
+    assert "private_" not in serialized
+    assert "uploaded_at" not in serialized
+
+
+def test_international_view_keeps_valuations_without_upload_controls(monkeypatch, tmp_path):
+    page = _render_report(_presentation_report(monkeypatch, tmp_path))
+    for label in ("Report 1", "Report 2", "Report 3"):
+        assert label in page
+    assert "Al Test" in page and "data-surplus=\"60000\"" in page
+    assert 'id="intl-save"' in page and 'id="intl-autofill"' in page
+    assert 'type="file"' not in page and "/api/international/upload" not in page
+    assert "private_" not in page and "Private source" not in page
+
+
+def test_empty_international_view_has_neutral_status(monkeypatch, tmp_path):
+    page = _render_report(_presentation_report(monkeypatch, tmp_path, slots=[None] * 3))
+    assert "International valuations will appear when current reports are available." in page
+    assert "Upload" not in page and 'type="file"' not in page

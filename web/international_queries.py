@@ -1,20 +1,9 @@
-"""International amateur free-agent valuation from multiple scouting reports.
+"""International amateur valuations and budget summaries.
 
-Upload the "all columns" player view exported from OOTP under up to three
-scouts' eyes (each scout rates the same players differently). Every report is run
-through the SAME evaluation engine and FV/surplus code the rest of Dominator uses
-(composite, potential, FV, risk, prospect surplus), then combined:
-
-  * per scout        - current composite, potential (true ceiling), FV, surplus
-  * blended          - the three rating sets averaged, weighted by each report's
-                       own scouting-accuracy label, then evaluated as a player
-  * median scout     - the middle value of each rating across the three scouts
-  * confidence       - accuracy labels adjusted by how closely the scouts agree
-  * bids             - low / average / high shares of the blended surplus
-
-The engine is reused by building an in-memory copy of the league schema, inserting
-one synthetic player per (player, variant), and calling the real batch evaluator
-on it, so nothing here re-implements the model.
+Stored rating reports use the shared evaluation engine for current ability,
+potential, FV, risk and surplus. Summaries include accuracy-weighted and median
+ratings, agreement indicators and configurable bid tiers. Evaluation runs on an
+in-memory schema; source metadata stays separate from presentation labels.
 """
 
 from __future__ import annotations
@@ -150,7 +139,7 @@ def parse_money(text):
 
 
 def scout_label_from_filename(name: str) -> str:
-    """'..._allcolumns_MIL.csv' -> 'MIL'."""
+    """Derive a short internal label from a report filename."""
     stem = Path(name or "").stem
     tail = stem.rsplit("_", 1)[-1]
     return tail.upper() if 1 < len(tail) <= 5 else (stem[:12] or "Scout")
@@ -450,7 +439,7 @@ _cache: dict = {}
 
 @with_position_eligibility
 def build_report(league_dir) -> dict:
-    """Full page payload from whatever is stored."""
+    """Build valuations with stable, neutral labels for the page."""
     league_dir = Path(league_dir)
     store = load_store(league_dir)
     scouts = []
@@ -458,13 +447,10 @@ def build_report(league_dir) -> dict:
         if not slot:
             continue
         parsed = parse_scout_csv(slot["csv"])
-        scouts.append({"slot": i, "label": slot["label"], "uploaded_at": slot.get("uploaded_at"),
-                       "filename": slot.get("filename"), "players": parsed})
-    result = {"scouts": [{"slot": s["slot"], "label": s["label"], "filename": s["filename"],
-                          "uploaded_at": s["uploaded_at"], "n": len(s["players"])} for s in scouts],
-              "cash": store["cash"], "tiers": store["tiers"], "rows": [], "slots": store["slots"]}
-    result["slots"] = [({"label": s["label"], "filename": s.get("filename"),
-                         "uploaded_at": s.get("uploaded_at")} if s else None) for s in store["slots"]]
+        scouts.append({"slot": i, "label": f"Report {i + 1}", "players": parsed})
+    result = {"scouts": [{"slot": s["slot"], "label": s["label"],
+                          "n": len(s["players"])} for s in scouts],
+              "cash": store["cash"], "tiers": store["tiers"], "rows": []}
     if not scouts:
         return result
 

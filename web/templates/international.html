@@ -6,31 +6,8 @@
 <h1 class="page-title">🌎 International Scouting Valuation</h1>
 <p class="intl-sub">International player ratings, valuation summaries, confidence indicators, and budget planning.</p>
 
-{# ── Uploads ── #}
-<div class="panel" id="intl-uploads">
-  <h2>Scout reports</h2>
-  <div class="intl-slots">
-    {% for i in range(3) %}
-    {% set sl = report.slots[i] %}
-    <div class="intl-slot" data-slot="{{ i }}">
-      <div class="intl-slot-head">Scout {{ i + 1 }}{% if sl %} — <strong>{{ sl.label }}</strong>{% endif %}</div>
-      {% if sl %}
-      <div class="intl-slot-meta">{{ sl.filename }}<br>uploaded {{ sl.uploaded_at }}</div>
-      {% endif %}
-      <input type="text" class="intl-label" maxlength="12" placeholder="Label (e.g. MIL)" value="{{ sl.label if sl else '' }}">
-      <input type="file" class="intl-file" accept=".csv,text/csv">
-      <div class="intl-slot-actions">
-        <button type="button" class="intl-btn intl-upload">{{ 'Replace' if sl else 'Upload' }}</button>
-        {% if sl %}<button type="button" class="intl-btn intl-clear">Clear</button>{% endif %}
-      </div>
-      <div class="intl-msg"></div>
-    </div>
-    {% endfor %}
-  </div>
-</div>
-
 {% if not report.rows %}
-<div class="panel"><p class="empty">Upload at least one scout report to see valuations.</p></div>
+<div class="panel"><p class="empty">International valuations will appear when current reports are available.</p></div>
 {% else %}
 
 {# ── Settings + planner ── #}
@@ -98,7 +75,7 @@
         <th colspan="4"></th>
         {% for s in report.scouts %}<th colspan="2" class="intl-scoutcol">{{ s.label }}</th>{% endfor %}
         <th colspan="2" class="intl-blendcol">Blended</th>
-        <th colspan="2">Median scout</th>
+        <th colspan="2">Median</th>
         <th colspan="7">Verdict</th>
         <th colspan="4" class="intl-bidcol">Proposed bid</th>
         <th colspan="2"></th>
@@ -115,7 +92,7 @@
         {% endfor %}
         <th data-sort="num" title="Blended current / potential">Cur/Pot</th>
         <th data-sort="num">FV</th>
-        <th data-sort="num" title="Middle scout current / potential">Cur/Pot</th>
+        <th data-sort="num" title="Median current / potential">Cur/Pot</th>
         <th data-sort="num">FV</th>
         <th data-sort="text">Risk</th>
         <th data-sort="text" title="Makeup traits the scouts know (Work Ethic, IQ, Leadership, Loyalty, Adaptability, Greed). Unknown if none of the three scouts has seen them.">Traits</th>
@@ -123,7 +100,7 @@
         <th data-sort="num" title="Confidence: scouting accuracy adjusted by scout agreement">Conf</th>
         <th data-sort="num" title="Highest minus lowest potential across scouts">Spread</th>
         <th data-sort="num" title="Blended probability-weighted career surplus">Surplus</th>
-        <th data-sort="num" title="Median-scout surplus">Med. surplus</th>
+        <th data-sort="num" title="Median-rating surplus">Med. surplus</th>
         <th data-sort="num">Low</th>
         <th data-sort="num">Avg</th>
         <th data-sort="num">High</th>
@@ -176,7 +153,7 @@
   </div>
   {% if report.signed_extra %}
   <details class="intl-mixed" open>
-    <summary><strong>Signed this year, no longer in the scout exports</strong> ({{ report.signed_extra|length }})</summary>
+    <summary><strong>Additional signings this year</strong> ({{ report.signed_extra|length }})</summary>
     <table class="intl-table" style="margin-top:8px">
       <thead><tr><th>Player</th><th>Pos</th><th>Team</th><th>Cost</th></tr></thead>
       <tbody>
@@ -193,15 +170,8 @@
 
 <style>
   .intl-sub { color:var(--text-dim); font-size:13px; max-width:900px; margin:-4px 0 14px; }
-  .intl-slots { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:14px; }
-  .intl-slot { border:1px solid var(--border); border-radius:8px; padding:12px; display:flex; flex-direction:column; gap:8px; }
-  .intl-slot-head { font-weight:700; }
-  .intl-slot-meta { font-size:11px; color:var(--text-dim); word-break:break-all; }
-  .intl-slot input[type=text] { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:4px; padding:5px 8px; font-size:13px; }
-  .intl-slot-actions { display:flex; gap:8px; }
   .intl-btn { background:none; border:1px solid var(--green); color:var(--green); border-radius:5px; padding:5px 12px; cursor:pointer; font-size:12px; }
   .intl-btn:hover { background:rgba(78,204,163,0.15); }
-  .intl-msg { font-size:12px; min-height:16px; color:var(--text-dim); }
   .intl-plan-grid { display:flex; flex-wrap:wrap; gap:14px; align-items:flex-end; }
   .intl-plan-grid label, .intl-plan-bar label, .intl-filters label { display:flex; flex-direction:column; gap:3px; font-size:11px; color:var(--text-dim); }
   .intl-filters label { flex-direction:row; align-items:center; gap:6px; }
@@ -255,25 +225,8 @@
 {% block scripts %}
 <script>
 (function () {
-  const post = (url, body, isForm) => fetch(url, isForm ? {method:'POST', body} :
+  const post = (url, body) => fetch(url,
       {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}).then(r => r.json());
-
-  // ── uploads ──
-  document.querySelectorAll('.intl-slot').forEach(card => {
-    const slot = card.dataset.slot, msg = card.querySelector('.intl-msg');
-    card.querySelector('.intl-upload').addEventListener('click', () => {
-      const f = card.querySelector('.intl-file').files[0];
-      if (!f) { msg.textContent = 'Choose a CSV first.'; return; }
-      const fd = new FormData();
-      fd.append('slot', slot); fd.append('file', f); fd.append('label', card.querySelector('.intl-label').value);
-      msg.textContent = 'Uploading and evaluating…';
-      post('/api/international/upload', fd, true).then(r => {
-        if (r.ok) location.reload(); else msg.textContent = r.error || 'Upload failed';
-      }).catch(() => msg.textContent = 'Upload failed');
-    });
-    const clr = card.querySelector('.intl-clear');
-    if (clr) clr.addEventListener('click', () => post('/api/international/clear', {slot: Number(slot)}).then(() => location.reload()));
-  });
 
   const table = document.getElementById('intl-table');
   if (!table) return;

@@ -422,7 +422,7 @@ def load_store(league_dir) -> dict:
     d.setdefault("buffer", 75_000)
     d.setdefault("pins", {})            # {pid: user-entered fixed bid}
     d.setdefault("depth_below", 60_000) # surplus under this: bid at the Low tier, never stepped up
-    d.setdefault("exclude_types", ["Selfish", "Disruptive"])
+    d.setdefault("exclude_types", ["Disruptive", "Selfish", "Outspoken", "Unmotivated"])
     return d
 
 
@@ -618,11 +618,12 @@ def mixed_plan(rows, cash, buffer, exclude_types, pins=None, depth_below=0):
         r["plan_excluded_personality"] = False
         s = r["blend"]["surplus"]
         ex = _excluded_type(r, exclude_types)
-        if s <= 0:
-            continue
         if ex:
             r["plan_excluded_personality"] = True
             r["plan_note"] = f"Excluded: {r['personality']['type']}"
+            r["bids"] = {"low": 0, "avg": 0, "high": 0}
+            continue
+        if s <= 0:
             continue
         if (r.get("demand") or 0) > s / 3:
             r["plan_note"] = "Excluded: ask above a third of his value"

@@ -117,7 +117,7 @@
       <tr data-kind="{{ 'P' if is_p else 'H' }}" data-conf="{{ r.conf }}" data-surplus="{{ r.blend.surplus }}"
           data-low="{{ r.bids.low }}" data-avg="{{ r.bids.avg }}" data-high="{{ r.bids.high }}" data-mixed="{{ r.plan_bid or 0 }}"
           data-name="{{ r.name|lower }}" data-ptype="{{ r.personality.type_class }}" data-signed="{{ 1 if r.signed else 0 }}">
-        <td><input type="checkbox" class="intl-pick"></td>
+        <td><input type="checkbox" class="intl-pick"{% if r.plan_excluded_personality %} disabled title="Excluded from the bid plan for personality"{% endif %}></td>
         <td><a class="player-link" href="/player/{{ r.pid }}">{{ r.name }}</a> {% if r.position_eligibility %}{{ eligibility_badges(r.position_eligibility) }}{% endif %}</td>
         <td data-sort-value="0">{{ r.pos }}</td>
         <td>{{ r.age }}</td>

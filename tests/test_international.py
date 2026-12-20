@@ -97,6 +97,21 @@ def test_mixed_plan_pins_and_depth_tier():
     assert plan["total"] <= 375_000
 
 
+def test_all_negative_types_have_no_bid_even_when_pinned_or_zero_value():
+    types = ["Disruptive", "Likely Selfish (inferred)", "Outspoken", "Unmotivated"]
+    excluded = ["Disruptive", "Selfish", "Outspoken", "Unmotivated"]
+    rows = [_row(i, 100_000 if i < 4 else 0, ptype=t)
+            for i, t in enumerate(types, 1)] + [_row(5, 60_000)]
+    plan = iq.mixed_plan(rows, cash=500_000, buffer=30_000,
+                         exclude_types=excluded, pins={1: 50_000})
+    assert plan["n"] == 1 and len(plan["excluded"]) == 4
+    for r in rows[:4]:
+        assert r["plan_excluded_personality"]
+        assert r["plan_bid"] == 0 and r["plan_tier"] is None
+        assert r["bids"] == {"low": 0, "avg": 0, "high": 0}
+    assert rows[4]["plan_bid"] > 0
+
+
 def _presentation_report(monkeypatch, tmp_path, slots=None):
     store = {
         "slots": slots if slots is not None else [

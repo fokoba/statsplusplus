@@ -59,6 +59,9 @@ Full draft pool with position filters, tool thresholds, simulation, auto-draft l
 
 ## Quick Start
 
+For a native window on Mac or Windows, see the [desktop app guide](docs/desktop.md).
+It includes local league imports, portable backups, and one-way folder sync.
+
 ### Option A: Download (recommended for most users)
 
 1. Download the latest release from the [Releases page](../../releases)

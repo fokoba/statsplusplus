@@ -2,6 +2,8 @@
 from pathlib import Path
 import json
 import sys
+import sysconfig
+from importlib.metadata import distributions
 from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 
 ROOT = Path(SPECPATH).parent
@@ -27,6 +29,19 @@ for path in source.rglob("*"):
     if path.is_file() and not path.is_symlink() and (path.suffix == ".py" or path.name in ("LICENSE", "pyproject.toml")):
         datas.append((str(path), str(Path("upstream/falsone") / metadata["sha"] / path.relative_to(source).parent)))
 datas += copy_metadata("pywebview") + copy_metadata("flask")
+# Retain dependency license notices in the distributable.
+for distribution in distributions():
+    for file in distribution.files or ():
+        relative = Path(str(file))
+        if ".." in relative.parts or not any(p.endswith(".dist-info") for p in relative.parts):
+            continue
+        if any(p.lower() in ("license", "licenses") for p in relative.parts) or relative.name.lower().startswith(("license", "copying", "notice")):
+            path = Path(distribution.locate_file(file))
+            if path.is_file():
+                datas.append((str(path), str(Path("licenses") / relative.parent)))
+for path in (Path(sys.base_prefix) / "LICENSE.txt", Path(sysconfig.get_path("stdlib")) / "LICENSE.txt"):
+    if path.is_file():
+        datas.append((str(path), "licenses/python"))
 legacy = sorted({p.stem for base in ("web", "scripts") for p in (ROOT / base).glob("*.py")
                  if p.stem not in ("app", "__init__")})
 a = Analysis([str(ROOT / "desktop/launch.py")],

@@ -142,3 +142,39 @@ def test_mode_change_waits_for_restart(league, tmp_path):
     mac.configure("publish", share, "testleague", restart_required=True)
     mac.tick()
     assert not list(share.iterdir())
+
+
+def test_slow_network_transfer_leaves_local_reads_available(league, tmp_path, monkeypatch):
+    import threading
+    import statsplusplus.desktop.sync as sync_module
+    share = tmp_path / "share"; share.mkdir()
+    mac = FolderSync(league.parent)
+    mac.configure("publish", share, "testleague"); mac.tick()
+    pc = FolderSync(tmp_path / "pc")
+    pc.configure("receive", share, "testleague"); pc.tick()
+    with sqlite3.connect(league / "league.db") as db:
+        db.execute("INSERT INTO players VALUES (2, 'Next Player')")
+    mac.tick()
+    transfer_started = threading.Event()
+    finish_transfer = threading.Event()
+    original_copy = sync_module.shutil.copyfile
+    def delayed_copy(source, destination, **kwargs):
+        if Path(source).parent == share:
+            transfer_started.set()
+            assert finish_transfer.wait(5)
+        return original_copy(source, destination, **kwargs)
+    monkeypatch.setattr(sync_module.shutil, "copyfile", delayed_copy)
+    worker = threading.Thread(target=pc.tick)
+    worker.start()
+    try:
+        assert transfer_started.wait(3)
+        assert pc.data_lock.acquire(blocking=False)
+        try:
+            with sqlite3.connect(pc.data_dir / "testleague/league.db") as db:
+                assert db.execute("SELECT COUNT(*) FROM players").fetchone()[0] == 1
+        finally:
+            pc.data_lock.release()
+    finally:
+        finish_transfer.set(); worker.join(5)
+    assert not worker.is_alive()
+    assert pc.status["state"] == "current"

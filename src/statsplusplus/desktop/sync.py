@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+import shutil
+import tempfile
 import threading
 
 from .storage import (export_snapshot, import_snapshot, league_fingerprint,
@@ -17,6 +19,7 @@ class FolderSync:
         self.status = {"state": "idle", "message": "", "updated_at": "", "revision": ""}
         self.on_update = on_update
         self.lock = threading.Lock()
+        self.data_lock = threading.Lock()
         self.stop_event = threading.Event()
         self._fingerprint = None
         self._revision = self.settings.get("received_revision", "")
@@ -76,11 +79,19 @@ class FolderSync:
                 if manifest["revision"] == self._revision:
                     self.status["state"] = "current"
                     return
-                manifest = import_snapshot(snapshot, self.data_dir, replace=True, expected_slug=slug)
+                # Network access can stall while a sleeping Mac reconnects.
+                # Download first, leaving dashboard reads unblocked; only
+                # hold the data lock for the local installation.
+                self.data_dir.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(prefix=".transfer-", dir=self.data_dir) as tmp:
+                    local_snapshot = Path(tmp) / "league.dominator"
+                    shutil.copyfile(snapshot, local_snapshot)
+                    with self.data_lock:
+                        manifest = import_snapshot(local_snapshot, self.data_dir, replace=True, expected_slug=slug)
+                        self.on_update(slug)
                 self._revision = manifest["revision"]
                 self.settings["received_revision"] = self._revision
                 write_json(self.settings_path, self.settings)
-                self.on_update(slug)
                 message = "Loaded the latest Mac snapshot"
             self.status.update(state="current", message=message, revision=manifest["revision"],
                                updated_at=datetime.now(timezone.utc).isoformat())

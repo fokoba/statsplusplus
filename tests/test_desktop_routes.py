@@ -18,7 +18,7 @@ def desktop(monkeypatch, tmp_path):
         g.dashboard_context = True
     @app.get("/sample")
     def sample():
-        return {"context": g.dashboard_context, "locked": d.sync.lock.locked()}
+        return {"context": g.dashboard_context, "locked": d.sync.data_lock.locked()}
     monkeypatch.setattr(desktop_app, "load_dashboard", lambda: SimpleNamespace(app=app))
     monkeypatch.setitem(sys.modules, "webview", SimpleNamespace(FileDialog=SimpleNamespace(OPEN=1, SAVE=2, FOLDER=3)))
     d = desktop_app.DesktopSession(tmp_path)
@@ -58,7 +58,7 @@ def test_receiver_blocks_writes_and_serializes_snapshot_reads(desktop):
     desktop.sync.settings['mode'] = 'receive'
     response = c.get('/sample', base_url=desktop.origin)
     assert response.json == {'context': True, 'locked': True}
-    assert not desktop.sync.lock.locked()
+    assert not desktop.sync.data_lock.locked()
     assert c.post('/sample', base_url=desktop.origin, headers={'Origin': desktop.origin}).status_code == 409
     assert c.get('/desktop/status', base_url=desktop.origin).status_code == 200
-    assert not desktop.sync.lock.locked()
+    assert not desktop.sync.data_lock.locked()

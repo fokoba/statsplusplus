@@ -111,12 +111,12 @@ class DesktopSession:
             if self.sync.mode == "receive" and request.method not in ("GET", "HEAD", "OPTIONS"):
                 return jsonify(error="This computer receives updates from your Mac. Make changes on the Mac."), 409
             if self.sync.mode == "receive":
-                self.sync.lock.acquire()
+                self.sync.data_lock.acquire()
                 g._desktop_sync_locked = True
 
         def release_snapshot_lock(error):
             if g.pop("_desktop_sync_locked", False):
-                self.sync.lock.release()
+                self.sync.data_lock.release()
         # Teardown runs in reverse order: close request DB connections first.
         self.app.teardown_request_funcs.setdefault(None, []).insert(0, release_snapshot_lock)
 

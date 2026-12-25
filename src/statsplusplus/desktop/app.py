@@ -209,6 +209,7 @@ def main():
     parser = argparse.ArgumentParser(description="OOTP Dominator desktop")
     parser.add_argument("--data-dir", type=Path, default=None)
     parser.add_argument("--smoke-test", action="store_true", help="Check the bundled dashboard without opening a window")
+    parser.add_argument("--gui-smoke-test", action="store_true", help="Open and verify the native desktop window in CI")
     args = parser.parse_args()
     data_dir = (args.data_dir or default_data_dir()).expanduser().resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -218,7 +219,7 @@ def main():
     desktop_settings = data_dir / "desktop.json"
     receiver = desktop_settings.exists() and read_json(desktop_settings).get("mode") == "receive"
     os.environ["DOMINATOR_RECEIVER"] = "1" if receiver else "0"
-    if args.smoke_test:
+    if args.smoke_test or args.gui_smoke_test:
         os.environ["DOMINATOR_RECEIVER"] = "1"  # smoke tests do not start data workers
     from statsplusplus.utils.logging import setup_logging
     setup_logging(data_dir / "logs")
@@ -257,12 +258,29 @@ def main():
                                                width=1440, height=940, min_size=(1000, 680))
         webview.settings["ALLOW_DOWNLOADS"] = True
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
-        desktop.sync.start()
-        webview.start(gui="edgechromium" if sys.platform == "win32" else "cocoa",
+        gui_errors = []
+        def verify_native_window():
+            try:
+                if not desktop.window.events.loaded.wait(45):
+                    raise RuntimeError("Native window did not load")
+                title = desktop.window.evaluate_js("document.title")
+                if title != "OOTP Dominator — Desktop":
+                    raise RuntimeError(f"Unexpected desktop page: {title!r}")
+                (data_dir / "gui-smoke-passed").write_text("Native dashboard loaded", encoding="utf-8")
+            except Exception as exc:
+                gui_errors.append(exc)
+            finally:
+                desktop.window.destroy()
+        if not args.gui_smoke_test:
+            desktop.sync.start()
+        webview.start(verify_native_window if args.gui_smoke_test else None,
+                      gui="edgechromium" if sys.platform == "win32" else "cocoa",
                       private_mode=False, storage_path=str(data_dir / "window"), debug=False)
+        if args.gui_smoke_test and (gui_errors or not (data_dir / "gui-smoke-passed").is_file()):
+            raise RuntimeError(f"Native desktop smoke test failed: {gui_errors}")
     except Exception as exc:
         logging.getLogger(__name__).exception("Desktop startup failed")
-        if args.smoke_test:
+        if args.smoke_test or args.gui_smoke_test:
             raise
         # A missing WebView2 runtime must still produce a visible error.
         if sys.platform == "win32":

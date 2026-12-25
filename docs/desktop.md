@@ -12,7 +12,13 @@ exports; a second computer can display a synchronized league without OOTP.
   `OOTP Dominator.exe`. Keep its supporting files and `Dominator Worker.exe`
   together. Windows uses Microsoft's WebView2 Runtime; install it from
   [Microsoft](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
-  if it is not already present.
+  if it is not already present. The Windows GUI includes its own runtime and
+  unpacks it locally on launch; keep the console worker and its supporting
+  files beside the GUI executable. If an older ZIP reports
+  `Failed to resolve Python.Runtime.Loader.Initialize`, Windows may have
+  marked its extracted .NET assemblies as Internet downloads. Use the new
+  build instead. If you trust the original ZIP, you can also use its
+  Properties → Unblock before extracting it again.
 
 These initial builds are unsigned and are not notarized. macOS may require
 approval in System Settings → Privacy & Security after the first launch;
@@ -81,7 +87,7 @@ python desktop/build.py
 
 Build on each target OS; PyInstaller does not cross-compile Windows on macOS.
 The build downloads the pinned public comparison-model source, bundles only
-allowlisted source/frontend assets, and smoke-tests the bundled dashboard.
+allowlisted source/frontend assets, and smoke-tests the bundled dashboard. Windows also extracts the finished\narchive, simulates Internet download marks and opens the actual native window\nto verify the Desktop & Sync page loads.
 Runtime leagues, credentials, working reports and private checklist files are
 excluded. Keep the included licenses when distributing the archive.
 

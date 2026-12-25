@@ -87,7 +87,9 @@ python desktop/build.py
 
 Build on each target OS; PyInstaller does not cross-compile Windows on macOS.
 The build downloads the pinned public comparison-model source, bundles only
-allowlisted source/frontend assets, and smoke-tests the bundled dashboard. Windows also extracts the finished\narchive, simulates Internet download marks and opens the actual native window\nto verify the Desktop & Sync page loads.
+allowlisted source/frontend assets, and smoke-tests the bundled dashboard. Windows also extracts the finished
+archive, simulates Internet download marks and opens the actual native window
+to verify the Desktop & Sync page and dashboard loading indicator.
 Runtime leagues, credentials, working reports and private checklist files are
 excluded. Keep the included licenses when distributing the archive.
 

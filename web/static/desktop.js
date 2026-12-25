@@ -28,3 +28,35 @@ async function poll() {
   } catch (_) { document.getElementById('sync-status').textContent = 'Waiting for the local app…'; }
 }
 poll(); setInterval(poll, 5000);
+
+// Paint an indeterminate indicator before requesting the potentially slow first
+// dashboard page. This is real pending-navigation feedback, not a fake percentage.
+const dashboardLoading = document.getElementById('dashboard-loading');
+let dashboardNavigating = false;
+function resetDashboardLoading() {
+  dashboardNavigating = false;
+  dashboardLoading.hidden = true;
+  document.getElementById('open-dashboard')?.removeAttribute('aria-disabled');
+}
+window.addEventListener('pageshow', resetDashboardLoading);
+document.addEventListener('click', event => {
+  const link = event.target.closest('#open-dashboard');
+  if (!link || event.defaultPrevented || event.button !== 0 ||
+      event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  if (dashboardNavigating) return;
+  dashboardNavigating = true;
+  dashboardLoading.hidden = false;
+  link.setAttribute('aria-disabled', 'true');
+  let started = false;
+  const navigate = () => {
+    if (started || !dashboardNavigating) return;
+    started = true;
+    clearTimeout(fallback);
+    location.assign(link.href);
+  };
+  // Two animation frames allow a paint first; the fallback also handles a
+  // minimized or backgrounded native window where animation frames may pause.
+  const fallback = setTimeout(navigate, 120);
+  requestAnimationFrame(() => requestAnimationFrame(navigate));
+});

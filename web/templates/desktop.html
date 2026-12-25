@@ -5,7 +5,11 @@
   <header><div class="brand">OOTP <strong>DOMINATOR</strong></div><span class="badge">DESKTOP</span></header>
   <section class="intro"><p class="eyebrow">YOUR LEAGUE. ON YOUR COMPUTER.</p><h1>Welcome to Dominator.</h1>
     <p>Your dashboard runs locally. Import an existing league, set up a new one, or receive updates from your Mac.</p>
-    {% if leagues %}<a class="primary" href="/">Open dashboard <span>→</span></a>{% endif %}
+    {% if leagues %}<a class="primary" id="open-dashboard" href="/">Open dashboard <span aria-hidden="true">→</span></a>{% endif %}
+    <div id="dashboard-loading" class="dashboard-loading" hidden>
+      <p role="status" aria-live="polite">Loading dashboard…</p>
+      <div class="dashboard-progress" role="progressbar" aria-label="Loading dashboard"></div>
+    </div>
   </section>
   <div id="message" role="status" aria-live="polite" hidden></div>
   <div class="grid">

@@ -62,3 +62,17 @@ def test_receiver_blocks_writes_and_serializes_snapshot_reads(desktop):
     assert c.post('/sample', base_url=desktop.origin, headers={'Origin': desktop.origin}).status_code == 409
     assert c.get('/desktop/status', base_url=desktop.origin).status_code == 200
     assert not desktop.sync.data_lock.locked()
+
+
+def test_desktop_open_dashboard_has_accessible_loading_bar(desktop):
+    from jinja2 import FileSystemLoader
+    desktop.app.jinja_loader = FileSystemLoader(str(Path(__file__).resolve().parents[1] / "web/templates"))
+    config = desktop.data_dir / "testleague/config"
+    config.mkdir(parents=True)
+    (config / "league_settings.json").write_text("{}")
+    client = desktop.app.test_client()
+    unlock(desktop, client)
+    html = client.get("/desktop", base_url=desktop.origin).get_data(as_text=True)
+    assert 'id="open-dashboard" href="/"' in html
+    assert 'id="dashboard-loading" class="dashboard-loading" hidden' in html
+    assert 'role="progressbar" aria-label="Loading dashboard"' in html

@@ -266,7 +266,33 @@ def main():
                 title = desktop.window.evaluate_js("document.title")
                 if title != "OOTP Dominator — Desktop":
                     raise RuntimeError(f"Unexpected desktop page: {title!r}")
-                (data_dir / "gui-smoke-passed").write_text("Native dashboard loaded", encoding="utf-8")
+                # Test the actual event handler and CSS in the packaged native
+                # renderer, using a safe local destination rather than league data.
+                result = desktop.window.evaluate_js("""(() => {
+                    const bar = document.getElementById('dashboard-loading');
+                    if (!bar || !bar.hidden) return false;
+                    let link = document.getElementById('open-dashboard');
+                    if (!link) {
+                        link = document.createElement('a');
+                        link.id = 'open-dashboard';
+                        document.querySelector('.intro').append(link);
+                    }
+                    link.href = '/desktop?smoke-navigation=1';
+                    link.click();
+                    return !bar.hidden && getComputedStyle(bar).display !== 'none'
+                        && link.getAttribute('aria-disabled') === 'true'
+                        && !!bar.querySelector('[role=progressbar]');
+                })()""")
+                if not result:
+                    raise RuntimeError("Dashboard loading bar did not appear on click")
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    if "smoke-navigation=1" in (desktop.window.get_current_url() or ""):
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError("Dashboard loading bar prevented navigation")
+                (data_dir / "gui-smoke-passed").write_text("Native dashboard and loading navigation verified", encoding="utf-8")
             except Exception as exc:
                 gui_errors.append(exc)
             finally:

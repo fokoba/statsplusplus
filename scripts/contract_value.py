@@ -232,6 +232,14 @@ def contract_value(player_id, retention_pct=0.0, _conn=None, _hist=None, league_
         return None
 
     pid, name, age, ovr, pot, bucket = result
+    state = _get_state()
+    game_date = state["game_date"]
+    game_year = int(game_date[:4])
+    from statsplusplus.data.player_stage import pending_draft_assignment_ids
+    if pending_draft_assignment_ids(conn, game_year, player_id=pid):
+        if _conn is None:
+            conn.close()
+        return None
     # Salary another team already covers on this contract (OOTP "Retained Salary")
     # follows the player wherever he goes, so it applies on top of any
     # hypothetical retention a trade is being valued with.
@@ -266,10 +274,6 @@ def contract_value(player_id, retention_pct=0.0, _conn=None, _hist=None, league_
             "years": 1, "current_year": 0, "salary_0": league_minimum(),
             "no_trade": 0, "last_year_team_option": 0, "last_year_player_option": 0,
         }
-
-    state     = _get_state()
-    game_date = state["game_date"]
-    game_year = int(game_date[:4])
 
     if _hist:
         bat_hist, pit_hist = _hist[0], _hist[1]

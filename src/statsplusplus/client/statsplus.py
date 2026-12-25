@@ -7,7 +7,7 @@ This module is self-contained: no dependency on DB, config, or evaluation layers
 Credentials are resolved lazily or set explicitly via configure().
 
 Public API:
-    configure(league_url, cookie) -> None
+    configure(league_url, cookie, token) -> None
     get_players() -> list[dict]
     get_player_batting_stats(year, pid, split, lid) -> list[dict]
     get_player_pitching_stats(year, pid, split, lid) -> list[dict]
@@ -20,7 +20,7 @@ Public API:
     get_team_batting_stats(year, split) -> list[dict]
     get_team_pitching_stats(year, split) -> list[dict]
     get_draft(lid) -> list[dict]
-    get_game_history(year) -> list[dict]
+    get_game_history(year, start, end, lid) -> list[dict]
     get_lgdata() -> dict
     get_tradeblock() -> dict
     get_ballparks(lid) -> dict
@@ -34,6 +34,7 @@ import csv
 import io
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -41,7 +42,8 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence, Union
+from urllib.parse import urlencode
 
 log = logging.getLogger("statspp.client")
 
@@ -71,6 +73,15 @@ class RateLimitedError(Exception):
     def __init__(self, seconds: int, message: str = ""):
         self.seconds = seconds
         super().__init__(message or f"Rate limited — try again in {seconds} seconds.")
+
+
+class RatingsUpdatingError(RuntimeError):
+    """Raised when StatsPlus keeps answering /ratings/ with 'ratings are being
+    updated' after a short bounded wait. Not a rate limit: retrying later works."""
+    def __init__(self, message: str = ""):
+        super().__init__(message or (
+            "StatsPlus is still updating its ratings, so the ratings export "
+            "is not available yet. Try the refresh again in a few minutes."))
 
 
 def configure(league_url: str, cookie: str, token: str = "") -> None:
@@ -188,7 +199,7 @@ def begin_render_cache() -> None:
     """Start caching render-paced payloads for the current refresh.
 
     Call once at the top of a refresh. Subsequent identical render requests
-    (same path + query, token aside) return the first response without a new
+    (same path + query) return the first response without a new
     paced round-trip. Idempotent: starting again simply resets the cache.
     """
     global _render_cache
@@ -214,14 +225,60 @@ def clear_render_cache() -> None:
 _FETCH_TIMEOUT = 180.0  # seconds
 
 
+# Transient server-side errors (#63). Retried on a budget of their own, so it
+# applies even when a caller passes _retries=0 (e.g. start_ratings_export) and
+# never changes the 429 / 401 handling.
+_HTTP5XX_RETRY_CODES = frozenset({500, 502, 503, 504})
+# Seconds before each retry. 3 retries, 50s of waiting per _fetch call on a
+# normal path. Retry-After may raise one wait (never lower it) up to the cap
+# (3 x 60s = 180s per call). On render-paced paths each wait is at least the
+# remainder of the render window (~62s), so up to 3 x 62s = ~186s per call.
+# The budget is per _fetch call, not per caller.
+_HTTP5XX_WAITS = (5, 15, 30)
+_HTTP5XX_RETRY_AFTER_CAP = 60  # seconds
+_ASCII_INT_RE = re.compile(r"[0-9]+")
+
+
+def _retry_after_seconds(value: Optional[str]) -> Optional[int]:
+    """Parse a Retry-After header as ASCII delta-seconds; None if unusable.
+    HTTP-dates, negatives, unicode digits and other junk return None."""
+    if not value:
+        return None
+    value = value.strip()
+    if not _ASCII_INT_RE.fullmatch(value):
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
 def _render_path(url: str) -> bool:
     return any(p in url for p in _RENDER_PATHS)
 
 # HTTP-200 plain-text human messages the API documents (see client_reference).
-_MSG_TOKEN_EXPIRED = "api token has expired"
-_MSG_TOKEN_INVALID = "invalid or unknown api token"
-_MSG_LOGIN_REQUIRED = "requires user to be logged in"
+_AUTH_TOKEN_MESSAGES = (
+    "api token has expired",
+    "invalid or unknown api token",
+    "invalid token",
+    "token expired",
+    "missing api token",
+    "no api token",
+    "api token required",
+    "token is required",
+    "missing token",
+    "token missing",
+    "unauthorized",
+)
 _MSG_RATINGS_UPDATING = "ratings are being updated"
+_TOKEN_EXPIRED_MSG = (
+    "StatsPlus API token missing, expired, or invalid — log in "
+    "on the StatsPlus site to get your per-team token, then add "
+    "it in Settings."
+)
+
+
+_MSG_LOGIN_REQUIRED = "requires user to be logged in"
 
 
 def _classify_message(body: str) -> str:
@@ -229,7 +286,7 @@ def _classify_message(body: str) -> str:
     transient / data. Only documented human messages are recognized; the
     ratings-poll 'still in progress' body is left as data for the poll loop."""
     low = body.lower()
-    if _MSG_TOKEN_EXPIRED in low or _MSG_TOKEN_INVALID in low:
+    if any(msg in low for msg in _AUTH_TOKEN_MESSAGES):
         return "auth_token"
     if _MSG_LOGIN_REQUIRED in low:
         return "auth_cookie"
@@ -242,32 +299,39 @@ def _classify_message(body: str) -> str:
 
 def _fetch(url: str, _retries: int = _RATE_LIMIT_MAX_RETRIES) -> str:
     global _last_render_ts
+    if os.environ.get("DOMINATOR_RECEIVER") == "1":
+        raise RuntimeError("This desktop receives league updates from its primary computer")
     _, cookie, token = _resolve_creds()
     headers = {"Accept": "application/json", "User-Agent": _USER_AGENT}
-    if token and "token=" not in url:
-        # Skip if the URL already carries a token= param — export poll URLs
-        # (e.g. /api/mycsv/?request=...&token=...) embed their own per-job
-        # token, and appending ours a second time breaks the poll.
-        sep = "&" if "?" in url else "?"
-        url = f"{url}{sep}token={token}"
-    elif not token:
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    else:
         headers["Cookie"] = cookie
     body: str = ""
     is_render = _render_path(url)
     if is_render:
+        # Pace to the per-minute render window: wait out the remainder since the
+        # last render request before firing, so we don't provoke a 429 + retry.
         gap = time.monotonic() - _last_render_ts
         if _last_render_ts and gap < _RENDER_MIN_INTERVAL:
             wait = _RENDER_MIN_INTERVAL - gap
             log.info("Pacing render request — waiting %.0fs (1/min limit)", wait)
             time.sleep(wait)
         _last_render_ts = time.monotonic()
-    for attempt in range(_retries + 1):
+    attempt = -1
+    server_errors = 0  # 5xx retries used; separate from the `_retries` budget
+    while True:
+        attempt += 1
+        if attempt > _retries:
+            break
         req = urllib.request.Request(url, headers=headers)
         ctype = ""
         try:
             with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT) as r:
+                if getattr(r, "status", 200) == 204:
+                    return ""
                 ctype = (r.headers.get("Content-Type") or "").lower()
-                body = r.read().decode()
+                body = r.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as e:
             if e.code == 429 and attempt < _retries:
                 retry_after = e.headers.get("Retry-After") if e.headers else None
@@ -284,6 +348,48 @@ def _fetch(url: str, _retries: int = _RATE_LIMIT_MAX_RETRIES) -> str:
                 if is_render:
                     _last_render_ts = time.monotonic()
                 continue
+            if e.code in _HTTP5XX_RETRY_CODES and server_errors < len(_HTTP5XX_WAITS):
+                # Status-only decision: the body is never inspected, so this
+                # cannot mask an auth or rate-limit message.
+                retry_after = e.headers.get("Retry-After") if e.headers else None
+                wait = _HTTP5XX_WAITS[server_errors]
+                ra = _retry_after_seconds(retry_after)
+                if ra is not None:
+                    wait = max(wait, min(ra, _HTTP5XX_RETRY_AFTER_CAP))
+                if is_render:
+                    # The failed attempt was stamped when it was sent; a retry
+                    # inside the render window would just draw a 429. Wait out
+                    # the remainder (the 62s interval already has the margin).
+                    remaining = _RENDER_MIN_INTERVAL - (time.monotonic() - _last_render_ts)
+                    wait = max(wait, int(math.ceil(max(remaining, 0.0))))
+                server_errors += 1
+                e.close()
+                log.warning("HTTP %d from StatsPlus — retrying in %ds (5xx retry %d/%d)",
+                            e.code, wait, server_errors, len(_HTTP5XX_WAITS))
+                time.sleep(wait)
+                if is_render:
+                    # The failed attempt still consumed its render window.
+                    _last_render_ts = time.monotonic()
+                attempt -= 1  # a 5xx retry does not spend the `_retries` budget
+                continue
+            if e.code == 401:
+                try:
+                    raw = e.read()
+                except Exception:
+                    raw = b""
+                finally:
+                    e.close()
+                err_body = raw.decode("utf-8", errors="replace")
+                decision = _classify_message(err_body)
+                if decision == "auth_token" or (decision == "auth_cookie" and token):
+                    raise TokenExpiredError(_TOKEN_EXPIRED_MSG) from e
+                if decision == "auth_cookie":
+                    raise CookieExpiredError("StatsPlus session expired — update your cookie in Settings.") from e
+                # Non-auth 401 (e.g. invalid year/lid/pid/split/retired):
+                # restore a readable body stream before re-raising, never retry.
+                raise urllib.error.HTTPError(
+                    e.url, e.code, e.msg, e.hdrs, io.BytesIO(raw)
+                ) from e
             raise
         except (TimeoutError, socket.timeout, urllib.error.URLError) as e:
             # A stalled or dropped connection (incl. the socket read timeout).
@@ -302,15 +408,16 @@ def _fetch(url: str, _retries: int = _RATE_LIMIT_MAX_RETRIES) -> str:
                 continue
             raise
         is_data_ctype = ("text/csv" in ctype) or ("json" in ctype)
-        if not is_data_ctype:
+        # Several CSV endpoints (/players, /teams, /contract, /player*statsv2)
+        # serve real CSV data as text/plain; only classify short non-CSV bodies
+        # as HTTP-200 human messages so large CSV payloads can never false-match.
+        looks_like_csv = "\n" in body and "," in body.split("\n", 1)[0]
+        if not is_data_ctype and not looks_like_csv and len(body) < 1000:
             decision = _classify_message(body)
-            if decision == "auth_token":
-                raise TokenExpiredError(
-                    "StatsPlus API token expired or invalid — log in on the "
-                    "StatsPlus site to refresh it, then update it in Settings.")
+            if decision == "auth_token" or (decision == "auth_cookie" and token):
+                raise TokenExpiredError(_TOKEN_EXPIRED_MSG)
             if decision == "auth_cookie":
-                raise CookieExpiredError(
-                    "StatsPlus session expired — update your cookie in Settings.")
+                raise CookieExpiredError("StatsPlus session expired — update your cookie in Settings.")
             if decision == "wait" and attempt < _retries:
                 m = _WAIT_RE.search(body)
                 wait = int(m.group(1)) if m else 30
@@ -325,13 +432,32 @@ def _fetch(url: str, _retries: int = _RATE_LIMIT_MAX_RETRIES) -> str:
     return body
 
 
+_MAX_REPEAT_PARAMS = 25
+
+
+def _encode_params(params: Optional[dict[str, Any]]) -> str:
+    """Encode query params, expanding non-string sequences into repeated keys."""
+    if not params:
+        return ""
+    pairs: list[tuple[str, str]] = []
+    for k, v in params.items():
+        if v is None:
+            continue
+        if isinstance(v, Sequence) and not isinstance(v, (str, bytes)):
+            for item in v:
+                if item is not None:
+                    pairs.append((k, str(item)))
+        else:
+            pairs.append((k, str(v)))
+    return urlencode(pairs)
+
+
 def _get(path: str, params: Optional[dict[str, Any]] = None) -> str:
-    p = params or {}
-    qs = "&".join(f"{k}={v}" for k, v in p.items() if v is not None)
+    qs = _encode_params(params)
     url = f"{_base_url()}{path}" + (f"?{qs}" if qs else "")
     # Serve an identical render-paced payload from the per-refresh memo rather
-    # than paying another 62s window. Keyed on the token-free URL (the token is
-    # appended inside _fetch and is not part of the payload identity). Only
+    # than paying another 62s window. Keyed on the URL; API authentication is
+    # sent in the Authorization header inside _fetch. Only
     # render paths are eligible, and only while a cache scope is active.
     cacheable = _render_cache is not None and _render_path(url)
     if cacheable:
@@ -385,34 +511,96 @@ def get_players(retired: Optional[int] = None) -> list[dict[str, Any]]:
     return _csv("/players/", {"retired": retired})
 
 
+def _normalize_repeat(
+    val: Optional[Union[int, Sequence[int]]],
+) -> tuple[bool, list[Optional[Any]]]:
+    """Normalize a scalar or sequence repeatable param into chunks of <= _MAX_REPEAT_PARAMS.
+
+    Returns ``(is_empty_sequence, chunks)``. When the caller explicitly passes an
+    empty sequence (e.g. ``year=[]``), returns ``(True, [])`` so callers skip HTTP I/O.
+    """
+    if val is None:
+        return False, [None]
+    if isinstance(val, Sequence) and not isinstance(val, (str, bytes)):
+        items = [x for x in val if x is not None]
+        if not items:
+            return True, []
+        return False, [
+            items[i : i + _MAX_REPEAT_PARAMS]
+            for i in range(0, len(items), _MAX_REPEAT_PARAMS)
+        ]
+    return False, [val]
+
+
+def _batched_csv(
+    path: str,
+    *,
+    year: Optional[Union[int, Sequence[int]]] = None,
+    lid: Optional[Union[int, Sequence[int]]] = None,
+    extra: Optional[dict[str, Any]] = None,
+) -> list[dict[str, Any]]:
+    """Fetch a CSV endpoint supporting repeatable ``year`` and ``lid`` params (chunked <= 25)."""
+    y_empty, y_chunks = _normalize_repeat(year)
+    l_empty, l_chunks = _normalize_repeat(lid)
+    if y_empty or l_empty:
+        return []
+    out: list[dict[str, Any]] = []
+    base = extra or {}
+    for yc in y_chunks:
+        for lc in l_chunks:
+            params: dict[str, Any] = {"year": yc}
+            params.update(base)
+            params["lid"] = lc
+            out.extend(_csv(path, params))
+    return out
+
+
 def get_player_batting_stats(
-    year: Optional[int] = None,
+    year: Optional[Union[int, Sequence[int]]] = None,
     pid: Optional[int] = None,
     split: Optional[int] = None,
-    lid: Optional[int] = None,
+    lid: Optional[Union[int, Sequence[int]]] = None,
+    level: Optional[int] = None,
 ) -> list[dict[str, Any]]:
-    """Fetch player batting stats."""
-    return _csv("/playerbatstatsv2/", {"year": year, "pid": pid, "split": split, "lid": lid})
+    """Fetch player batting stats (supports repeatable ``year`` and ``lid``, chunked <= 25)."""
+    return _batched_csv(
+        "/playerbatstatsv2/",
+        year=year,
+        lid=lid,
+        extra={"pid": pid, "split": split, "level": level},
+    )
 
 
 def get_player_pitching_stats(
-    year: Optional[int] = None,
+    year: Optional[Union[int, Sequence[int]]] = None,
     pid: Optional[int] = None,
     split: Optional[int] = None,
-    lid: Optional[int] = None,
+    lid: Optional[Union[int, Sequence[int]]] = None,
+    level: Optional[int] = None,
 ) -> list[dict[str, Any]]:
-    """Fetch player pitching stats."""
-    return _csv("/playerpitchstatsv2/", {"year": year, "pid": pid, "split": split, "lid": lid})
+    """Fetch player pitching stats (supports repeatable ``year`` and ``lid``, chunked <= 25)."""
+    return _batched_csv(
+        "/playerpitchstatsv2/",
+        year=year,
+        lid=lid,
+        extra={"pid": pid, "split": split, "level": level},
+    )
 
 
 def get_player_fielding_stats(
-    year: Optional[int] = None,
+    year: Optional[Union[int, Sequence[int]]] = None,
     pid: Optional[int] = None,
     split: Optional[int] = None,
-    lid: Optional[int] = None,
+    lid: Optional[Union[int, Sequence[int]]] = None,
+    level: Optional[int] = None,
 ) -> list[dict[str, Any]]:
-    """Fetch player fielding stats."""
-    return _csv("/playerfieldstatsv2/", {"year": year, "pid": pid, "split": split, "lid": lid})
+    """Fetch player fielding stats (supports repeatable ``year`` and ``lid``, chunked <= 25)."""
+    return _batched_csv(
+        "/playerfieldstatsv2/",
+        year=year,
+        lid=lid,
+        extra={"pid": pid, "split": split, "level": level},
+    )
 
 
 def get_contracts() -> list[dict[str, Any]]:
@@ -435,12 +623,18 @@ def get_date() -> str:
     return _get("/date/").strip()
 
 
+def _redact_token(text: str, token: str) -> str:
+    if token and token in text:
+        return text.replace(token, "[redacted]")
+    return text
+
+
 def tokencheck(slug: str, token: str) -> tuple[bool, str]:
     """Validate a StatsPlus API token against a league.
 
-    Uses the documented /tokencheck endpoint
+    Uses the documented /tokencheck endpoint with Authorization: Bearer header
     (https://wiki.statsplus.net/web-tools/statsplus-api): returns the team ID
-    (plain text) on success, or HTTP 400 with "Invalid Token" / "Token expired".
+    (plain text) on success, or HTTP 400/401 with "Invalid Token" / "Token expired".
 
     Args:
         slug: League URL slug (e.g. "emlb").
@@ -452,25 +646,31 @@ def tokencheck(slug: str, token: str) -> tuple[bool, str]:
     """
     if not token:
         return False, "No token provided"
-    url = f"https://statsplus.net/{slug}/api/tokencheck/?token={token}"
+    url = f"https://statsplus.net/{slug}/api/tokencheck/"
     req = urllib.request.Request(
-        url, headers={"Accept": "text/plain", "User-Agent": _USER_AGENT})
+        url,
+        headers={
+            "Accept": "text/plain",
+            "User-Agent": _USER_AGENT,
+            "Authorization": f"Bearer {token}",
+        },
+    )
     try:
         with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT) as r:
-            body = r.read().decode().strip()
+            body = r.read().decode("utf-8", errors="replace").strip()
         # Success is a team ID; guard against HTTP-200 message bodies too.
         decision = _classify_message(body)
-        if decision == "auth_token":
+        if decision in ("auth_token", "auth_cookie"):
             return False, "Token expired or invalid"
         return True, body
     except urllib.error.HTTPError as e:
         try:
-            detail = e.read().decode().strip() or f"HTTP {e.code}"
+            detail = e.read().decode("utf-8", errors="replace").strip() or f"HTTP {e.code}"
         except Exception:
             detail = f"HTTP {e.code}"
-        return False, detail
+        return False, _redact_token(detail, token)
     except Exception as e:
-        return False, str(e)
+        return False, _redact_token(str(e), token)
 
 
 def get_exports() -> Any:
@@ -499,9 +699,19 @@ def get_draft(lid: Optional[int] = None) -> list[dict[str, Any]]:
     return _csv("/draftv2/", {"lid": lid})
 
 
-def get_game_history(year: Optional[int] = None) -> list[dict[str, Any]]:
-    """Fetch game results."""
-    return _csv("/gamehistory/", {"year": year})
+def get_game_history(
+    year: Optional[Union[int, Sequence[int]]] = None,
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    lid: Optional[Union[int, Sequence[int]]] = None,
+) -> list[dict[str, Any]]:
+    """Fetch game results (supports repeatable ``year``, ``start``/``end`` ISO dates, and ``lid``)."""
+    return _batched_csv(
+        "/gamehistory/",
+        year=year,
+        lid=lid,
+        extra={"start": start, "end": end},
+    )
 
 
 def get_lgdata() -> Any:
@@ -528,7 +738,7 @@ def start_ratings_export() -> str:
     """
     _RATINGS_MAX_BLOCKING_WAIT = 45
     resp = ""
-    for attempt in range(8):
+    for attempt in range(3):
         resp = _fetch(f"{_base_url()}/ratings/", _retries=0)
         m = _WAIT_RE.search(resp)
         if m:
@@ -541,15 +751,12 @@ def start_ratings_export() -> str:
                 secs,
                 f"StatsPlus limits ratings pulls to once per 5 minutes per team. "
                 f"Try again in about {secs} seconds.")
-        # No numeric wait, but the league-side ratings update itself may still
-        # be running ("The ratings are being updated, please try again in a
-        # few minutes") — _fetch's own transient-retry is bypassed above by
-        # _retries=0, so handle this message here too instead of falling
-        # through to the "no poll URL found" ValueError below.
-        if _MSG_RATINGS_UPDATING in resp.lower() and attempt < 7:
-            log.info("ratings: still being updated league-side — waiting 60s... (attempt %d)", attempt + 1)
-            time.sleep(60)
-            continue
+        if _classify_message(resp) == "transient":
+            if attempt < 2:
+                log.info("ratings: StatsPlus is updating ratings — waiting 20s...")
+                time.sleep(20)
+                continue
+            raise RatingsUpdatingError()
         break
     match = re.search(r"https?://\S+", resp)
     if not match:

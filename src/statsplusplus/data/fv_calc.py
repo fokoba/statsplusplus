@@ -112,6 +112,8 @@ def run(league_dir: Path | None = None) -> None:
     _db.init_schema(league_dir)
 
     cfg = LeagueConfig(base_dir=league_dir)
+    from statsplusplus.data.player_stage import draft_valuation_ids
+    pending_assignment = draft_valuation_ids(conn, cfg.year)
     _scale = cfg.ratings_scale
 
     state_path = league_dir / "config" / "state.json"
@@ -184,6 +186,8 @@ def run(league_dir: Path | None = None) -> None:
         pid = p["ID"]
         age = p["Age"]
         level = p["level"]
+        if pid in pending_assignment:
+            level = p["level"] = "0"
 
         if use_custom_scores:
             if p.get("secondary_composite") is not None:

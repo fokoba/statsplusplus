@@ -351,7 +351,22 @@ def _upsert_extensions(conn, extensions):
             rows
         )
 
-def _upsert_batting(conn, rows, league_id=None):
+def _validate_minor_stats(rows, league_ids):
+    """Require unambiguous affiliate attribution before storing a batched response."""
+    allowed = {int(lid) for lid in league_ids}
+    for row in rows:
+        value = row.get("league_id")
+        if value in (None, "") and len(allowed) == 1:
+            continue
+        try:
+            valid = int(value) in allowed
+        except (TypeError, ValueError):
+            valid = False
+        if not valid:
+            raise ValueError("Batched minor-league stats have missing or unexpected league IDs")
+
+
+def _upsert_batting(conn, rows, league_id=None, use_row_league_id=False):
     def _avg(r): return r.get("h", 0) / r["ab"] if r.get("ab") else None
     def _obp(r):
         h, bb, hp, ab, sf = r.get("h",0), r.get("bb",0), r.get("hp",0), r.get("ab",0), r.get("sf",0)
@@ -372,11 +387,11 @@ def _upsert_batting(conn, rows, league_id=None):
           r.get("pa"), r.get("stint"), r.get("hp"), r.get("sf"),
           r.get("g"), r.get("gs"), r.get("cs"), r.get("gdp"), r.get("ibb"),
           r.get("sh"), r.get("ci"), r.get("pitches_seen"), r.get("ubr"), r.get("wpa"),
-          league_id)
+          (r.get("league_id") if use_row_league_id and r.get("league_id") not in (None, "") else league_id))
          for r in rows]
     )
 
-def _upsert_pitching(conn, rows, league_id=None):
+def _upsert_pitching(conn, rows, league_id=None, use_row_league_id=False):
     def _ip(outs):
         return outs / 3 if outs else 0.0
     def _era(r):
@@ -397,13 +412,13 @@ def _upsert_pitching(conn, rows, league_id=None):
           r.get("iw"), r.get("ir"), r.get("irs"), r.get("rs"), r.get("dp"),
           r.get("sb"), r.get("cs"), r.get("sf"), r.get("sh"), r.get("ci"),
           r.get("tb"), r.get("li"), r.get("wpa"), r.get("ra"), r.get("md"), r.get("sd"),
-          league_id)
+          (r.get("league_id") if use_row_league_id and r.get("league_id") not in (None, "") else league_id))
          for r in rows]
     )
 
 
 
-def _upsert_fielding(conn, rows, league_id=None):
+def _upsert_fielding(conn, rows, league_id=None, use_row_league_id=False):
     n_cols = 19  # 18 original + league_id
     conn.executemany(
         "INSERT OR REPLACE INTO fielding_stats VALUES (" + ",".join(["?"]*n_cols) + ")",
@@ -412,7 +427,7 @@ def _upsert_fielding(conn, rows, league_id=None):
           r.get("tc"), r.get("a"), r.get("po"),
           r.get("e"), r.get("dp"), r.get("pb"), r.get("sba"), r.get("rto"),
           r.get("zr"), r.get("framing"), r.get("arm"),
-          league_id)
+          (r.get("league_id") if use_row_league_id and r.get("league_id") not in (None, "") else league_id))
          for r in rows]
     )
 
@@ -453,6 +468,154 @@ def _upsert_team_stats(conn, year):
          for r in tp]
     )
     log.info(f"  team batting: {len(tb)}, team pitching: {len(tp)}")
+
+
+def _derive_team_stats_from_players(conn, years):
+    """Derive historical ``team_batting_stats`` and ``team_pitching_stats`` from
+    already-fetched ``mlb_batting_stats`` / ``mlb_pitching_stats`` (#44).
+
+    Avoids burning ``2 × len(years)`` render-paced ``/teambatstats`` +
+    ``/teampitchstats`` calls (~30+ min on a 15-year initial pull) while still
+    populating multi-year team aggregates for career FIP constants, percentiles,
+    and projection calibration. Uses ``INSERT OR IGNORE`` so authoritative API
+    rows (e.g. current and prior year from ``_upsert_team_stats``) are never
+    overwritten.
+    """
+    if not years:
+        return 0, 0
+    from statsplusplus.evaluation.constants import CANONICAL_WOBA_WEIGHTS as _W
+
+    bat_written = 0
+    pit_written = 0
+    for y in years:
+        bat_rows = conn.execute(
+            """
+            SELECT b.team_id, COALESCE(t.name, '') AS name,
+                   SUM(COALESCE(b.pa, 0)) AS pa,
+                   SUM(COALESCE(b.ab, 0)) AS ab,
+                   SUM(COALESCE(b.h, 0)) AS h,
+                   SUM(COALESCE(b.d, 0)) AS d,
+                   SUM(COALESCE(b.t, 0)) AS t,
+                   SUM(COALESCE(b.hr, 0)) AS hr,
+                   SUM(COALESCE(b.r, 0)) AS r,
+                   SUM(COALESCE(b.rbi, 0)) AS rbi,
+                   SUM(COALESCE(b.bb, 0)) AS bb,
+                   SUM(COALESCE(b.ibb, 0)) AS ibb,
+                   SUM(COALESCE(b.hbp, 0)) AS hbp,
+                   SUM(COALESCE(b.sf, 0)) AS sf,
+                   SUM(COALESCE(b.k, 0)) AS k,
+                   SUM(COALESCE(b.sb, 0)) AS sb
+            FROM mlb_batting_stats b
+            LEFT JOIN teams t ON t.team_id = b.team_id
+            WHERE b.year = ? AND b.split_id = 1 AND b.team_id > 0
+            GROUP BY b.team_id
+            """,
+            (y,),
+        ).fetchall()
+        bat_inserts = []
+        for r in bat_rows:
+            pa, ab, h, d, t3, hr = int(r["pa"]), int(r["ab"]), int(r["h"]), int(r["d"]), int(r["t"]), int(r["hr"])
+            bb, ibb, hbp, sf, k = int(r["bb"]), int(r["ibb"]), int(r["hbp"]), int(r["sf"]), int(r["k"])
+            singles = max(0, h - d - t3 - hr)
+            avg = round(h / ab, 4) if ab > 0 else None
+            obp_den = ab + bb + hbp + sf
+            obp = round((h + bb + hbp) / obp_den, 4) if obp_den > 0 else None
+            slg = round((singles + 2 * d + 3 * t3 + 4 * hr) / ab, 4) if ab > 0 else None
+            ops = round(obp + slg, 4) if (obp is not None and slg is not None) else None
+            iso = round(slg - avg, 4) if (slg is not None and avg is not None) else None
+            k_pct = round(k / pa * 100.0, 2) if pa > 0 else None
+            bb_pct = round(bb / pa * 100.0, 2) if pa > 0 else None
+            babip_den = ab - k - hr + sf
+            babip = round((h - hr) / babip_den, 4) if babip_den > 0 else None
+            ubb = max(0, bb - ibb)
+            woba_den = ab + ubb + sf + hbp
+            woba = (
+                round(
+                    (_W["ubb"] * ubb + _W["hbp"] * hbp + _W["b1"] * singles
+                     + _W["b2"] * d + _W["b3"] * t3 + _W["hr"] * hr) / woba_den,
+                    4,
+                )
+                if woba_den > 0
+                else None
+            )
+            bat_inserts.append((
+                int(r["team_id"]), int(y), 1, r["name"],
+                pa, ab, h, k, hr, int(r["r"]), int(r["rbi"]), bb, int(r["sb"]),
+                avg, obp, slg, ops, iso, k_pct, bb_pct, babip, woba,
+            ))
+        if bat_inserts:
+            before = conn.total_changes
+            conn.executemany(
+                "INSERT OR IGNORE INTO team_batting_stats VALUES "
+                "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                bat_inserts,
+            )
+            bat_written += conn.total_changes - before
+
+        pit_rows = conn.execute(
+            """
+            SELECT p.team_id, COALESCE(t.name, '') AS name,
+                   SUM(COALESCE(p.outs, 0)) AS outs,
+                   SUM(COALESCE(p.ip, 0.0)) AS ip_sum,
+                   SUM(COALESCE(p.k, 0)) AS k,
+                   SUM(COALESCE(p.bb, 0)) AS bb,
+                   SUM(COALESCE(p.hp, 0)) AS hp,
+                   SUM(COALESCE(p.ha, 0)) AS ha,
+                   SUM(COALESCE(p.r, 0)) AS r,
+                   SUM(COALESCE(p.er, 0)) AS er,
+                   SUM(COALESCE(p.hra, 0)) AS hra,
+                   SUM(COALESCE(p.gs, 0)) AS gs,
+                   SUM(COALESCE(p.bf, 0)) AS bf,
+                   SUM(COALESCE(p.ab, 0)) AS ab,
+                   SUM(COALESCE(p.sf, 0)) AS sf
+            FROM mlb_pitching_stats p
+            LEFT JOIN teams t ON t.team_id = p.team_id
+            WHERE p.year = ? AND p.split_id = 1 AND p.team_id > 0
+            GROUP BY p.team_id
+            """,
+            (y,),
+        ).fetchall()
+        # League FIP constant for year y (so derived team FIP aligns with ERA scale)
+        lg_ip = sum((int(r["outs"]) / 3.0 if int(r["outs"]) > 0 else float(r["ip_sum"])) for r in pit_rows)
+        if lg_ip > 0:
+            lg_er = sum(int(r["er"]) for r in pit_rows)
+            lg_hra = sum(int(r["hra"]) for r in pit_rows)
+            lg_bb = sum(int(r["bb"]) for r in pit_rows)
+            lg_hp = sum(int(r["hp"]) for r in pit_rows)
+            lg_k = sum(int(r["k"]) for r in pit_rows)
+            fip_const = (lg_er * 9.0 / lg_ip) - ((13 * lg_hra + 3 * (lg_bb + lg_hp) - 2 * lg_k) / lg_ip)
+        else:
+            fip_const = 3.10
+        pit_inserts = []
+        for r in pit_rows:
+            outs = int(r["outs"])
+            ip = outs / 3.0 if outs > 0 else float(r["ip_sum"])
+            k, bb, hp, ha = int(r["k"]), int(r["bb"]), int(r["hp"]), int(r["ha"])
+            runs, er, hra, g = int(r["r"]), int(r["er"]), int(r["hra"]), int(r["gs"])
+            bf, ab, sf = int(r["bf"]), int(r["ab"]), int(r["sf"])
+            era = round(er * 9.0 / ip, 3) if ip > 0 else None
+            k_pct = round(k / bf * 100.0, 2) if bf > 0 else None
+            bb_pct = round(bb / bf * 100.0, 2) if bf > 0 else None
+            fip = round(((13 * hra + 3 * (bb + hp) - 2 * k) / ip) + fip_const, 3) if ip > 0 else None
+            babip_den = ab - k - hra + sf
+            babip = round((ha - hra) / babip_den, 4) if babip_den > 0 else None
+            avg = round(ha / ab, 4) if ab > 0 else None
+            obp_den = ab + bb + hp + sf
+            obp = round((ha + bb + hp) / obp_den, 4) if obp_den > 0 else None
+            pit_inserts.append((
+                int(r["team_id"]), int(y), 1, r["name"],
+                round(ip, 4), era, k, bb, ha, runs, er, hra, g,
+                k_pct, bb_pct, fip, babip, avg, obp,
+            ))
+        if pit_inserts:
+            before = conn.total_changes
+            conn.executemany(
+                "INSERT OR IGNORE INTO team_pitching_stats VALUES "
+                "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                pit_inserts,
+            )
+            pit_written += conn.total_changes - before
+    return bat_written, pit_written
 
 
 def _detect_league_structure(conn, year):
@@ -955,60 +1118,41 @@ def _refresh_league_body(conn, year, game_date, full, _time, league_dir):
     log.info("── contract extensions")
     _upsert_extensions(conn, client.get_contract_extensions())
 
-    log.info("── batting (all orgs)")
-    bat_rows = client.get_player_batting_stats(year=year, split=1)
-    _upsert_batting(conn, bat_rows)
-    log.info(f"  {len(bat_rows)} batting rows (year={year})")
-
-    log.info("── pitching (all orgs)")
-    pit_rows = client.get_player_pitching_stats(year=year, split=1)
-    _upsert_pitching(conn, pit_rows)
-    log.info(f"  {len(pit_rows)} pitching rows (year={year})")
-
-    # L/R splits for current year (platoon analysis, team roster toggle)
-    log.info("── splits (vs L / vs R)")
-    for split in (2, 3):
-        bat_s = client.get_player_batting_stats(year=year, split=split)
-        _upsert_batting(conn, bat_s)
-        pit_s = client.get_player_pitching_stats(year=year, split=split)
-        _upsert_pitching(conn, pit_s)
-    log.info(f"  vs L: {len(bat_s)} bat, {len(pit_s)} pit")
-
-    # Always re-fetch prior year to ensure complete end-of-season stats.
-    # Mid-season refreshes may have stored partial data for the prior year;
-    # once the season ends, we need the final totals.
+    # Batch current + prior year MLB stats into single multi-year requests per split (#55).
+    # Prior year is always re-fetched so end-of-season totals overwrite any mid-season snapshot.
     prior_year = year - 1
-    log.info(f"── prior year stats (year={prior_year})")
-    bat_prior = client.get_player_batting_stats(year=prior_year, split=1)
-    _upsert_batting(conn, bat_prior)
-    pit_prior = client.get_player_pitching_stats(year=prior_year, split=1)
-    _upsert_pitching(conn, pit_prior)
+    recent_years = [prior_year, year]
+    log.info(f"── batting & pitching ({prior_year}–{year}, all splits)")
+    bat_rows = client.get_player_batting_stats(year=recent_years, split=1)
+    _upsert_batting(conn, bat_rows)
+    pit_rows = client.get_player_pitching_stats(year=recent_years, split=1)
+    _upsert_pitching(conn, pit_rows)
     for split in (2, 3):
-        _upsert_batting(conn, client.get_player_batting_stats(year=prior_year, split=split))
-        _upsert_pitching(conn, client.get_player_pitching_stats(year=prior_year, split=split))
-    log.info(f"  {len(bat_prior)} bat, {len(pit_prior)} pit (year={prior_year}, +splits)")
+        bat_s = client.get_player_batting_stats(year=recent_years, split=split)
+        _upsert_batting(conn, bat_s)
+        pit_s = client.get_player_pitching_stats(year=recent_years, split=split)
+        _upsert_pitching(conn, pit_s)
+    log.info(f"  {len(bat_rows)} bat, {len(pit_rows)} pit ({prior_year}–{year}, +splits)")
 
     # Historical stats — up to 15 prior years for $/WAR, player history, etc.
     # Only pull years not already in the DB (excludes current and prior year
-    # which are always fetched above).
+    # which are always fetched above). Batched via repeatable year params (#55).
     existing_years = {r[0] for r in conn.execute(
         "SELECT DISTINCT year FROM mlb_batting_stats").fetchall()}
     hist_start = year - 15
     hist_years = [y for y in range(hist_start, prior_year) if y not in existing_years]
     if hist_years:
-        log.info(f"── historical stats ({hist_years[0]}–{hist_years[-1]}, {len(hist_years)} years)")
-        for y in hist_years:
-            bat = client.get_player_batting_stats(year=y, split=1)
-            _upsert_batting(conn, bat)
-            pit = client.get_player_pitching_stats(year=y, split=1)
-            _upsert_pitching(conn, pit)
-            for split in (2, 3):
-                _upsert_batting(conn, client.get_player_batting_stats(year=y, split=split))
-                _upsert_pitching(conn, client.get_player_pitching_stats(year=y, split=split))
-            fld = client.get_player_fielding_stats(year=y)
-            _upsert_fielding(conn, fld)
-            _upsert_team_stats(conn, y)
-            log.info(f"  {y}: {len(bat)} bat, {len(pit)} pit, {len(fld)} fld (+splits)")
+        log.info(f"── historical stats ({hist_years[0]}–{hist_years[-1]}, {len(hist_years)} years batched)")
+        bat_h = client.get_player_batting_stats(year=hist_years, split=1)
+        _upsert_batting(conn, bat_h)
+        pit_h = client.get_player_pitching_stats(year=hist_years, split=1)
+        _upsert_pitching(conn, pit_h)
+        for split in (2, 3):
+            _upsert_batting(conn, client.get_player_batting_stats(year=hist_years, split=split))
+            _upsert_pitching(conn, client.get_player_pitching_stats(year=hist_years, split=split))
+        fld_h = client.get_player_fielding_stats(year=hist_years)
+        _upsert_fielding(conn, fld_h)
+        log.info(f"  {len(hist_years)} yrs: {len(bat_h)} bat, {len(pit_h)} pit, {len(fld_h)} fld (+splits)")
         conn.commit()
     else:
         log.info(f"── historical stats: skipped (all years {hist_start}-{year-1} already in DB)")
@@ -1019,12 +1163,10 @@ def _refresh_league_body(conn, year, game_date, full, _time, league_dir):
     split_gap_years = [y for y in range(hist_start, prior_year)
                        if y in existing_years and y not in existing_split_years]
     if split_gap_years:
-        log.info(f"── splits backfill ({split_gap_years[0]}–{split_gap_years[-1]}, {len(split_gap_years)} years)")
-        for y in split_gap_years:
-            for split in (2, 3):
-                _upsert_batting(conn, client.get_player_batting_stats(year=y, split=split))
-                _upsert_pitching(conn, client.get_player_pitching_stats(year=y, split=split))
-            log.info(f"  {y}: splits fetched")
+        log.info(f"── splits backfill ({split_gap_years[0]}–{split_gap_years[-1]}, {len(split_gap_years)} years batched)")
+        for split in (2, 3):
+            _upsert_batting(conn, client.get_player_batting_stats(year=split_gap_years, split=split))
+            _upsert_pitching(conn, client.get_player_pitching_stats(year=split_gap_years, split=split))
         conn.commit()
 
     # Backfill fielding for years that have batting/pitching but no fielding
@@ -1033,20 +1175,16 @@ def _refresh_league_body(conn, year, game_date, full, _time, league_dir):
     fld_gap_years = [y for y in range(hist_start, prior_year)
                      if y in existing_years and y not in existing_fld_years]
     if fld_gap_years:
-        log.info(f"── fielding backfill ({fld_gap_years[0]}–{fld_gap_years[-1]}, {len(fld_gap_years)} years)")
-        for y in fld_gap_years:
-            fld = client.get_player_fielding_stats(year=y)
-            _upsert_fielding(conn, fld)
-            log.info(f"  {y}: {len(fld)} fld")
+        log.info(f"── fielding backfill ({fld_gap_years[0]}–{fld_gap_years[-1]}, {len(fld_gap_years)} years batched)")
+        fld_gap = client.get_player_fielding_stats(year=fld_gap_years)
+        _upsert_fielding(conn, fld_gap)
+        log.info(f"  {len(fld_gap)} fld rows")
         conn.commit()
 
     log.info("── fielding (all orgs)")
-    fielding = client.get_player_fielding_stats(year=year)
+    fielding = client.get_player_fielding_stats(year=recent_years)
     _upsert_fielding(conn, fielding)
-    # Always re-fetch prior year fielding (same rationale as batting/pitching above)
-    fielding_prior = client.get_player_fielding_stats(year=prior_year)
-    _upsert_fielding(conn, fielding_prior)
-    log.info(f"  {len(fielding)} rows (year={year}), {len(fielding_prior)} rows (year={prior_year})")
+    log.info(f"  {len(fielding)} rows ({prior_year}–{year})")
 
     log.info("── team stats")
     _upsert_team_stats(conn, year)
@@ -1075,9 +1213,19 @@ def _refresh_league_body(conn, year, game_date, full, _time, league_dir):
     if _should_skip_game_history(conn, year):
         log.info("  skipped (offseason: current season unplayed, using stored history)")
     else:
-        games = client.get_game_history(year=year)
-        _upsert_games(conn, games)
-        log.info(f"  {len(games)} games")
+        last_played_row = conn.execute(
+            "SELECT MAX(date) FROM games WHERE date LIKE ? AND played = 1",
+            (f"{year}-%",),
+        ).fetchone()
+        last_played = last_played_row[0] if last_played_row and last_played_row[0] else None
+        if last_played:
+            games = client.get_game_history(year=year, start=last_played)
+            _upsert_games(conn, games)
+            log.info(f"  {len(games)} games (incremental since {last_played})")
+        else:
+            games = client.get_game_history(year=year)
+            _upsert_games(conn, games)
+            log.info(f"  {len(games)} games")
 
     # Minor league stats — fetch from all discovered MiLB leagues (current year only)
     log.info("── minor league stats")
@@ -1142,15 +1290,20 @@ def _refresh_league_body(conn, year, game_date, full, _time, league_dir):
             _write_json(settings_path, s)
 
         if milb_lids:
-            total_bat = total_pit = 0
-            for lid in milb_lids:
-                bat = client.get_player_batting_stats(year=year, split=1, lid=lid)
-                _upsert_batting(conn, bat, league_id=lid)
-                total_bat += len(bat)
-                pit = client.get_player_pitching_stats(year=year, split=1, lid=lid)
-                _upsert_pitching(conn, pit, league_id=lid)
-                total_pit += len(pit)
-            log.info(f"  {len(milb_lids)} leagues, {total_bat} batting rows, {total_pit} pitching rows")
+            fallback_lid = milb_lids[0] if len(milb_lids) == 1 else None
+            try:
+                bat = client.get_player_batting_stats(year=year, split=1, lid=milb_lids)
+                pit = client.get_player_pitching_stats(year=year, split=1, lid=milb_lids)
+                _validate_minor_stats(bat, milb_lids)
+                _validate_minor_stats(pit, milb_lids)
+                _upsert_batting(conn, bat, league_id=fallback_lid, use_row_league_id=True)
+                _upsert_pitching(conn, pit, league_id=fallback_lid, use_row_league_id=True)
+                log.info(f"  {len(milb_lids)} leagues (batched), {len(bat)} batting rows, {len(pit)} pitching rows")
+            except Exception as exc:
+                log.warning("  MiLB batched stats failed (%s) — retrying each league", exc)
+                for lid in milb_lids:
+                    _upsert_batting(conn, client.get_player_batting_stats(year=year, split=1, lid=lid), league_id=lid)
+                    _upsert_pitching(conn, client.get_player_pitching_stats(year=year, split=1, lid=lid), league_id=lid)
 
             # Backfill prior-year MiLB stats (up to 5 years back)
             # Only fetches years not already stored. On first run after this
@@ -1163,21 +1316,32 @@ def _refresh_league_body(conn, year, game_date, full, _time, league_dir):
             milb_hist_years = [y for y in range(milb_hist_start, year)
                                if y not in existing_milb_years]
             if milb_hist_years:
-                log.info(f"  MiLB history backfill: {milb_hist_years}")
-                for y in milb_hist_years:
-                    yr_bat = yr_pit = 0
-                    for lid in milb_lids:
-                        try:
-                            bat = client.get_player_batting_stats(year=y, split=1, lid=lid)
-                            _upsert_batting(conn, bat, league_id=lid)
-                            yr_bat += len(bat)
-                            pit = client.get_player_pitching_stats(year=y, split=1, lid=lid)
-                            _upsert_pitching(conn, pit, league_id=lid)
-                            yr_pit += len(pit)
-                        except Exception:
-                            pass  # individual league/year failures non-fatal
-                    if yr_bat or yr_pit:
-                        log.info(f"    {y}: {yr_bat} bat, {yr_pit} pit")
+                log.info(f"  MiLB history backfill (batched): {milb_hist_years}")
+                try:
+                    bat_mh = client.get_player_batting_stats(year=milb_hist_years, split=1, lid=milb_lids)
+                    _validate_minor_stats(bat_mh, milb_lids)
+                    _upsert_batting(conn, bat_mh, league_id=fallback_lid, use_row_league_id=True)
+                    pit_mh = client.get_player_pitching_stats(year=milb_hist_years, split=1, lid=milb_lids)
+                    _validate_minor_stats(pit_mh, milb_lids)
+                    _upsert_pitching(conn, pit_mh, league_id=fallback_lid, use_row_league_id=True)
+                    log.info(f"    {len(milb_hist_years)} yrs: {len(bat_mh)} bat, {len(pit_mh)} pit")
+                except Exception as exc:
+                    log.warning("  MiLB batched history backfill failed (%s) — falling back to per-(year, lid)", exc)
+                    # Fallback to per-(year, lid) so one invalid historical lid cannot abort the backfill
+                    for y in milb_hist_years:
+                        yr_bat = yr_pit = 0
+                        for lid in milb_lids:
+                            try:
+                                bat_y = client.get_player_batting_stats(year=y, split=1, lid=lid)
+                                _upsert_batting(conn, bat_y, league_id=lid)
+                                yr_bat += len(bat_y)
+                                pit_y = client.get_player_pitching_stats(year=y, split=1, lid=lid)
+                                _upsert_pitching(conn, pit_y, league_id=lid)
+                                yr_pit += len(pit_y)
+                            except Exception:
+                                pass
+                        if yr_bat or yr_pit:
+                            log.info(f"    {y}: {yr_bat} bat, {yr_pit} pit")
                 conn.commit()
 
             # Compute per-league MiLB averages for stat normalization
@@ -1189,6 +1353,13 @@ def _refresh_league_body(conn, year, game_date, full, _time, league_dir):
         log.warning(f"  MiLB stats failed (non-fatal): {e}")
 
     conn.commit()
+
+    # Historical player totals are already local. INSERT OR IGNORE also heals
+    # individual missing teams in a partially populated year without replacing API rows.
+    tb_n, tp_n = _derive_team_stats_from_players(conn, range(hist_start, prior_year))
+    if tb_n or tp_n:
+        log.info("── historical team stats (derived locally): %s bat / %s pit rows", tb_n, tp_n)
+        conn.commit()
 
     # Trade block — players explicitly made available
     log.info("── trade block")
@@ -1386,7 +1557,7 @@ def _write_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     from statsplusplus.config.league_context import atomic_write_text
     atomic_write_text(path, json.dumps(data, indent=2))
-    log.info(f"  → {path.relative_to(BASE)}")
+    log.info("  → %s", path)
 
 
 def _detect_minimum_salary():
@@ -1655,10 +1826,11 @@ def update_state(game_date, year):
 def _run_calibrate():
     """Run calibrate.py to derive league-specific model weights."""
     import subprocess
+    from statsplusplus.runtime import worker_command, worker_options, run_job
     log.info("── calibrate")
-    result = subprocess.run(
-        [sys.executable, str(BASE / "src" / "statsplusplus" / "data" / "calibrate.py")],
-        capture_output=True, text=True
+    result = run_job(
+        worker_command(BASE / "src" / "statsplusplus" / "data" / "calibrate.py"),
+        capture_output=True, text=True, **worker_options()
     )
     if result.stdout:
         for line in result.stdout.strip().splitlines():
@@ -1691,10 +1863,11 @@ def _run_evaluation_engine():
 def _run_fv_calc():
     """Run fv_calc.py as a subprocess to compute league-wide FV + surplus."""
     import subprocess
+    from statsplusplus.runtime import worker_command, worker_options, run_job
     log.info("── fv_calc")
-    result = subprocess.run(
-        [sys.executable, str(BASE / "src" / "statsplusplus" / "data" / "fv_calc.py")],
-        capture_output=True, text=True
+    result = run_job(
+        worker_command(BASE / "src" / "statsplusplus" / "data" / "fv_calc.py"),
+        capture_output=True, text=True, **worker_options()
     )
     if result.stdout:
         for line in result.stdout.strip().splitlines():
@@ -1713,7 +1886,8 @@ def main():
     default_year = _cfg.year
     # Configure logging to console + data/logs/ so refresh runs leave a trail.
     from statsplusplus.utils.logging import setup_logging
-    setup_logging(BASE / "data" / "logs")
+    from statsplusplus.runtime import data_root
+    setup_logging(data_root() / "logs")
     if args and args[0] == "state":
         game_date = args[1] if len(args) > 1 else "unknown"
         year      = int(args[2]) if len(args) > 2 else default_year

@@ -24,6 +24,7 @@ from statsplusplus.config.league_context import (
     set_statsplus_token,
 )
 from statsplusplus.utils.logging import get_logger
+from statsplusplus.runtime import worker_command, worker_options, start_job, run_job
 
 settings_bp = Blueprint("settings", __name__)
 log = get_logger("web.settings")
@@ -283,15 +284,15 @@ def _run_onboard_refresh(slug, ratings_poll_url=""):
         cookie = get_statsplus_cookie()
         token = get_statsplus_token()
         script = Path(__file__).parent.parent / "src" / "statsplusplus" / "data" / "refresh.py"
-        cmd = [sys.executable, "-u", str(script)]
+        cmd = worker_command(script)
         env = {**os.environ, "STATSPLUS_LEAGUE_URL": slug, "STATSPLUS_COOKIE": cookie, "STATSPP_LEAGUE": slug}
         if token:
             env["STATSPLUS_TOKEN"] = token
         if ratings_poll_url:
             env["RATINGS_POLL_URL"] = ratings_poll_url
-        proc = subprocess.Popen(
+        proc = start_job(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, bufsize=1, env=env,
+            text=True, bufsize=1, env=env, **worker_options(),
         )
         for line in proc.stdout:
             line = line.strip()
@@ -440,8 +441,8 @@ def onboard_step3():
     atomic_write_text(state_path, json.dumps(st, indent=2) + "\n")
     try:
         script = Path(__file__).parent.parent / "src" / "statsplusplus" / "data" / "fv_calc.py"
-        subprocess.run([sys.executable, str(script)],
-                       capture_output=True, text=True, timeout=120)
+        run_job(worker_command(script),
+                       capture_output=True, text=True, timeout=120, **worker_options())
     except Exception:
         pass
     return render_template("onboard.html", step=4, league_name=league_name)

@@ -17,6 +17,17 @@ from conftest import TEAM_ID, HITTER_ID, PITCHER_ID, PROSPECT_ID, YEAR
 
 # ── get_top_prospects ────────────────────────────────────────────────────────
 
+def test_prospect_summary_preserves_small_value_precision(db_conn):
+    db_conn.execute('SAVEPOINT summary_precision')
+    try:
+        db_conn.execute('UPDATE prospect_fv SET prospect_surplus=123456 WHERE player_id=?',
+                        (PROSPECT_ID,))
+        result = queries.get_prospect_summary(PROSPECT_ID)
+        assert result['surplus'] == pytest.approx(.123456)
+    finally:
+        db_conn.execute('ROLLBACK TO summary_precision')
+        db_conn.execute('RELEASE summary_precision')
+
 def test_get_top_prospects_returns_list():
     result = queries.get_top_prospects()
     assert isinstance(result, list)

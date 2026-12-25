@@ -29,7 +29,10 @@
     <label>Who <select name="scope">
       <option value="org" {{ 'selected' if scope == 'org' }}>My organization</option>
       <option value="mlb" {{ 'selected' if scope == 'mlb' }}>All MLB players</option>
-      <option value="league" {{ 'selected' if scope == 'league' }}>Everyone</option></select></label>
+      <option value="league" {{ 'selected' if scope == 'league' }}>Everyone</option>
+      <optgroup label="Organizations">
+      {% for team in ratings_scope_teams %}<option value="team:{{ team.id }}" {{ 'selected' if scope == 'team:' ~ team.id }}>{{ team.name }}{% if team.abbr %} ({{ team.abbr }}){% endif %}</option>{% endfor %}
+      </optgroup></select></label>
     <label>Min change <select name="min">{% for m in (5, 10, 15) %}<option value="{{ m }}" {{ 'selected' if m == min_change }}>{{ m }}+</option>{% endfor %}</select></label>
     <button class="al-btn" type="submit">Apply</button>
     <span class="al-dim">current ratings {{ rc.current }} vs {{ rc.baseline }}</span>

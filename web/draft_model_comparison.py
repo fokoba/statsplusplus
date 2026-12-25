@@ -10,9 +10,11 @@ import sys
 import tempfile
 import threading
 import time
+from statsplusplus.runtime import worker_command, worker_options, resource_root, run_job
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_ROOT = ROOT / 'data/upstream/falsone'
+SOURCE_ROOT = (resource_root() / 'upstream/falsone' if getattr(sys, 'frozen', False)
+               else ROOT / 'data/upstream/falsone')
 CONFIG_FILES = ('league_settings', 'league_averages')
 COMPARISON_BASIS = 'stock-web-v2'
 INPUT_TABLES = ('players', 'latest_ratings', 'batting_stats', 'pitching_stats',
@@ -72,9 +74,10 @@ def build_comparison(league_dir, ids, source=None):
         copied.execute('DROP TABLE IF EXISTS dev_speed');copied.commit();copied.close()
         result=Path(tmp)/'result.json'
         env={k:v for k,v in os.environ.items() if k not in ('PYTHONPATH','STATSPP_LEAGUE')}
-        proc=subprocess.run([sys.executable,'-I',str(ROOT/'scripts/falsone_draft_runner.py'),
-            str(SOURCE_ROOT/source['sha']),str(scratch),str(result)],cwd=SOURCE_ROOT/source['sha'],
-            env=env,capture_output=True,text=True,timeout=600)
+        proc=run_job(worker_command(ROOT/'scripts/falsone_draft_runner.py',
+            str(SOURCE_ROOT/source['sha']),str(scratch),str(result),isolated=True),
+            cwd=SOURCE_ROOT/source['sha'], env=env,capture_output=True,text=True,timeout=600,
+            **worker_options())
         if proc.returncode:
             raise RuntimeError('Independent upstream calculation failed: '+proc.stderr[-1800:])
         payload=json.loads(result.read_text())
@@ -113,6 +116,8 @@ def load_comparison(conn, league_dir, ids):
         payload=json.loads(path.read_text()) if path.exists() else {}
         if payload.get('signature')==signature and payload.get('basis')==COMPARISON_BASIS:
             return payload
+        if os.environ.get('DOMINATOR_RECEIVER') == '1':
+            return {'players': {}, 'source': source, 'unavailable': True}
         error_path=league_dir/'config/falsone_draft_error.json'
         if error_path.exists():
             error=json.loads(error_path.read_text())

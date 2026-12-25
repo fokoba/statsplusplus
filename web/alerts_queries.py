@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from statsplusplus.data.db import ORG_ID_SQL
 from web_league_context import get_db, get_cfg
 import trade_center_queries as tc
 
@@ -116,18 +117,42 @@ def pickups(conn, team_id, league_dir, weights, mark_seen=False):
 
 # ── ratings changes ──────────────────────────────────────────────────────────
 
+def ratings_scope_teams():
+    """Organization choices from the active league's pro clubs."""
+    cfg = get_cfg()
+    return sorted(
+        ({"id": tid, "name": cfg.team_names_map.get(tid, f"Team {tid}"),
+          "abbr": cfg.team_abbr_map.get(tid, "")} for tid in cfg.mlb_team_ids),
+        key=lambda team: (team["name"], team["abbr"], team["id"]),
+    )
+
+
+def normalize_ratings_scope(scope):
+    if scope in ("org", "mlb", "league"):
+        return scope
+    if isinstance(scope, str) and scope.startswith("team:"):
+        tid = _int(scope[5:])
+        if tid in get_cfg().mlb_team_ids:
+            return f"team:{tid}"
+    return "org"
+
+
 def ratings_changes(conn, team_id, baseline=None, scope="org", min_change=5):
+    scope = normalize_ratings_scope(scope)
     dates = [r[0] for r in conn.execute(
         "SELECT DISTINCT snapshot_date FROM ratings_history ORDER BY snapshot_date DESC").fetchall()]
     cur_date = conn.execute("SELECT MAX(snapshot_date) FROM ratings").fetchone()[0]
     choices = [d for d in dates if d < cur_date] if cur_date else dates
     if not choices:
-        return {"rows": [], "dates": [], "baseline": None, "current": cur_date}
+        return {"rows": [], "dates": [], "baseline": None, "current": cur_date,
+                "risers": 0, "fallers": 0}
     base = baseline if baseline in choices else choices[0]
-    where = {"org": "(p.team_id=? OR p.parent_team_id=?)",
-             "mlb": "p.level='1'",
-             "league": "COALESCE(p.retired,0)=0"}[scope if scope in ("org", "mlb", "league") else "org"]
-    params = (team_id, team_id) if scope == "org" else ()
+    if scope == "org" or scope.startswith("team:"):
+        selected_team = team_id if scope == "org" else int(scope[5:])
+        where, params = f"{ORG_ID_SQL}=?", (selected_team,)
+    else:
+        where = "p.level='1'" if scope == "mlb" else "COALESCE(p.retired,0)=0"
+        params = ()
     # Leave out players currently in Japan (NPB): any player on an NPB club, or in
     # the league those clubs play in.
     from team_queries import _NIPPON_TEAM_IDS
@@ -149,7 +174,7 @@ def ratings_changes(conn, team_id, baseline=None, scope="org", min_change=5):
     names = get_cfg().team_abbr_map or {}
     rows = conn.execute(f"""
         SELECT p.player_id, p.name, p.age, p.role, p.pos, p.level,
-               COALESCE(NULLIF(p.parent_team_id,0), p.team_id) AS org,
+               {ORG_ID_SQL} AS org,
                r.composite_score AS comp, r.true_ceiling AS ceil, pf.fv,
                COALESCE(ps.surplus, pf.prospect_surplus) AS surplus,
                {sel_now}, {sel_old}

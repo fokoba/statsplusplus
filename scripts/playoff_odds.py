@@ -102,6 +102,9 @@ def get_playoff_odds_cached(league_dir: Path) -> Optional[dict[int, dict]]:
         except Exception:
             cached = None
 
+    import os
+    if os.environ.get("DOMINATOR_RECEIVER") == "1":
+        return cached
     fresh = get_playoff_odds(league_dir)
     if not fresh and cached:
         import logging

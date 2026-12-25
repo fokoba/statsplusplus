@@ -12,7 +12,7 @@ _SAVE_LOCK = Lock()
 
 
 def _plan(league_dir, team_id):
-    if Path(league_dir).name.lower() != "ppl" or team_id != 6:
+    if Path(league_dir).name.lower() != "ppl" or team_id != 6 or not _MANIFEST.exists():
         return None
     return json.loads(_MANIFEST.read_text())
 

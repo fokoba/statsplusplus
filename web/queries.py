@@ -620,7 +620,7 @@ def get_prospect_summary(pid):
         # NOTE: stays in raw millions (not money_divisor-scaled) — this feeds
         # the JS renderPanel()/fmtSurplus(), which already does its own
         # per-value adaptive M/K formatting assuming millions-scale input.
-        "surplus": round(surplus / 1e6, 1) if surplus else 0,
+        "surplus": surplus / 1e6 if surplus else 0,
         "eta": _calc_eta(level, ovr_val, pot_val),
         "ovr": ovr_val, "pot": pot_val,
         "composite_score": rd.get("composite_score"),
@@ -1983,7 +1983,9 @@ def get_draft_pool():
                     "thresholds": oc.get("thresholds", {}),
                     "likely": oc.get("likely_range", [0, 0]),
                 }
-            surplus_val = pf_surplus if pf_surplus else _pv.prospect_surplus_with_option(
+            # A calculated zero is authoritative too; only a missing valuation
+            # should use the draft display's fallback estimate.
+            surplus_val = pf_surplus if pf_row is not None else _pv.prospect_surplus_with_option(
                 fv_base, p["Age"], _oc_level, bucket,
                 ovr=_ovr, pot=_pot, league_dir=_league_dir)
             # NOTE: stays in raw millions — feeds the draft board's JS

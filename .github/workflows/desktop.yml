@@ -1,0 +1,37 @@
+name: Build desktop downloads
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/desktop-app']
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows-x64
+          - os: macos-15
+            name: macOS-arm64
+          - os: macos-15-intel
+            name: macOS-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r desktop/requirements.txt
+      - run: python -m pip install pytest
+      - name: Check portable data and sync
+        run: python -m pytest tests/test_desktop_storage.py tests/test_desktop_runtime.py -q
+      - name: Build and smoke-test
+        run: python desktop/build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OOTP-Dominator-${{ matrix.name }}
+          path: output/desktop/downloads/*
+          if-no-files-found: error

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OOTP Dominator — Desktop</title><link rel="stylesheet" href="/static/desktop.css"></head>
+<body><main>
+  <header><div class="brand">OOTP <strong>DOMINATOR</strong></div><span class="badge">DESKTOP</span></header>
+  <section class="intro"><p class="eyebrow">YOUR LEAGUE. ON YOUR COMPUTER.</p><h1>Welcome to Dominator.</h1>
+    <p>Your dashboard runs locally. Import an existing league, set up a new one, or receive updates from your Mac.</p>
+    {% if leagues %}<a class="primary" href="/">Open dashboard <span>→</span></a>{% endif %}
+  </section>
+  <div id="message" role="status" aria-live="polite" hidden></div>
+  <div class="grid">
+    <section class="card"><span class="number">01 / GET STARTED</span><h2>Bring your league with you.</h2>
+      <p>Import a Dominator league folder or a portable backup. Your original files stay in place.</p>
+      <div class="buttons"><button data-action="import-folder">Import league folder</button><button data-action="import-backup">Import backup</button></div>
+      <a class="text-link" href="/onboard">Set up a new league with StatsPlus →</a>
+    </section>
+    <section class="card"><span class="number">02 / LOCAL FILES</span><h2>A home for your data.</h2>
+      {% if leagues %}<label for="league">League</label><select id="league">{% for slug in leagues %}<option value="{{ slug }}"{% if slug == settings.get('league') %} selected{% endif %}>{{ slug.upper() }}</option>{% endfor %}</select>
+      <div class="buttons"><button data-action="export">Export portable backup</button><button data-action="exports-folder">Choose OOTP export folder</button></div>
+      {% else %}<p>Import or set up a league to enable backups and local OOTP exports.</p>{% endif %}
+      <p class="small">Saved leagues stay outside the app, so installing a new version preserves them.</p><code>{{ data_dir }}</code>
+    </section>
+    <section class="card wide"><span class="number">03 / MAC → PC</span><h2>Keep a second computer up to date.</h2>
+      <p>Share a folder from your Mac, then choose that same folder on both computers. The Mac publishes updates; the PC keeps a local copy and checks for a new snapshot every minute.</p>
+      <div class="sync-controls"><div><label for="mode">This computer</label><select id="mode">
+        <option value="off"{% if settings.get('mode', 'off') == 'off' %} selected{% endif %}>No automatic sync</option>
+        <option value="publish"{% if settings.get('mode') == 'publish' %} selected{% endif %}>Mac / primary — publish updates</option>
+        <option value="receive"{% if settings.get('mode') == 'receive' %} selected{% endif %}>PC / secondary — receive updates</option>
+      </select></div><button data-action="sync">Choose shared folder & save</button></div>
+      <p id="sync-status" class="small" aria-live="polite">Checking sync status…</p>
+      {% if settings.get('folder') %}<code>{{ settings.folder }}</code>{% endif %}
+      <details><summary>How to share a Mac folder with Windows</summary><ol>
+        <li>On the Mac, create a folder named <strong>Dominator Sync</strong>.</li>
+        <li>Open <strong>System Settings → General → Sharing → File Sharing</strong>. Add that folder, enable <strong>SMB</strong> in Options, and allow your Mac account to connect.</li>
+        <li>On Windows, open File Explorer and enter <strong>\\your-mac-name\Dominator Sync</strong> (or the Mac’s local IP address). Sign in with your Mac account. Map it as a network drive if desired.</li>
+        <li>Choose <strong>publish</strong> here on the Mac and select the shared folder. Once the first snapshot appears, choose <strong>receive</strong> on the PC and select the network folder. Reopen the PC app when prompted.</li>
+      </ol><p class="small">The Mac and PC must be on the same network, and the Mac must be awake for new updates to arrive. Your last PC copy stays available offline. Make league changes on the Mac; the PC is a viewing copy. Both apps must be running to exchange updates. Snapshots contain the database and league settings, without sign-in credentials, portraits or local file paths.</p></details>
+    </section>
+  </div><footer>Local by default. No Python installation required for packaged downloads.</footer>
+</main><script src="/static/desktop.js"></script></body></html>

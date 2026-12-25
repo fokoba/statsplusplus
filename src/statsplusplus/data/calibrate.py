@@ -2374,7 +2374,8 @@ def calibrate(dry_run=False):
 
 def main():
     from statsplusplus.utils.logging import setup_logging
-    setup_logging(Path(_PROJECT_ROOT) / "data" / "logs")
+    from statsplusplus.runtime import data_root
+    setup_logging(data_root() / "logs")
     dry_run = "--dry-run" in sys.argv
     calibrate(dry_run=dry_run)
 

@@ -40,7 +40,9 @@ def _project_root() -> Path:
     return candidate
 
 
-APP_CONFIG_PATH: Path = _project_root() / "data" / "app_config.json"
+from statsplusplus.runtime import data_root
+
+APP_CONFIG_PATH: Path = data_root() / "app_config.json"
 
 
 def _read_app_config() -> dict[str, str]:
@@ -77,12 +79,16 @@ def get_league_dir(slug: str | None = None) -> Path:
     if slug is None:
         slug = get_active_league_slug()
     root = _project_root()
-    league_dir = root / "data" / slug
+    # Restrict names to a directory directly beneath the configured data root.
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", slug):
+        raise ValueError("Invalid league slug")
+    league_dir = data_root() / slug
     if league_dir.exists():
         return league_dir
     # Legacy fallback: pre-migration single-league installs
     legacy_db = root / "emlb.db"
-    if legacy_db.exists():
+    if not os.environ.get("STATSPP_DATA_DIR") and legacy_db.exists():
         return root
     return league_dir  # Will fail downstream with clear path
 
@@ -121,7 +127,7 @@ def get_statsplus_cookie(league_dir: Path | None = None) -> str:
     # Legacy .env fallback
     root = _project_root()
     env_path = root / "statsplus" / ".env"
-    if env_path.exists():
+    if not os.environ.get("STATSPP_DATA_DIR") and env_path.exists():
         try:
             for line in env_path.read_text().splitlines():
                 if line.startswith("STATSPLUS_COOKIE="):

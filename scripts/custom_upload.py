@@ -57,6 +57,7 @@ _PITCH_COL_MAP = {
 _LEVEL_KEY_BY_ABBR = {
     "MLB": "mlb", "AAA": "aaa", "AA": "aa", "A": "a",
     "A-Short": "a-short", "ROOK": "a-short", "USL": "usl", "DSL": "dsl",
+    "DRAFT": "draft", "HS": "draft", "COL": "draft", "COLLEGE": "draft",
 }
 
 # OOTP's "Type" column — personality archetype (distinct from the
@@ -517,6 +518,17 @@ def evaluate_row(d: dict, league_dir=None) -> dict | None:
     dev_bad = "L" in (wrk_ethic, intel, adaptability)
     level_abbr = (_dup(d, "Lev") or "MLB").strip().upper()
     level_key = _LEVEL_KEY_BY_ABBR.get(level_abbr, "mlb")
+    valuation_level = level_abbr
+    from statsplusplus.data.player_stage import awaiting_draft_assignment, first_season_draft_signing
+    _flag = lambda key: {"yes": True, "no": False}.get((d.get(key) or "").strip().lower())
+    _draft_context = dict(
+        level=level_abbr, draft_year=_num(d.get("Draft")), season_year=game_year,
+        active=_flag("ACT"),
+        major_contract=False if (d.get("SLR") or "").strip() == "-" else None,
+        service_years=_num(d.get("MLY")), service_days=_num(d.get("MLD")))
+    if (awaiting_draft_assignment(**_draft_context, dfa=_flag("DFA"))
+            or first_season_draft_signing(**_draft_context)):
+        valuation_level, level_key = "Draft", "draft"
 
     bucket = _bucket_for_assign(d, is_pitcher, role_str, stamina)
 
@@ -617,7 +629,7 @@ def evaluate_row(d: dict, league_dir=None) -> dict | None:
 
     try:
         surplus = prospect_surplus_with_option(
-            fv_grade, age or norm_age, level_abbr, role,
+            fv_grade, age or norm_age, valuation_level, role,
             ovr=composite, pot=true_ceiling, offensive_ceiling=offensive_ceiling,
             league_dir=league_dir,
         )
@@ -625,7 +637,7 @@ def evaluate_row(d: dict, league_dir=None) -> dict | None:
         surplus = None
     try:
         peak = peak_year_surplus(
-            fv_grade, age or norm_age, level_abbr, role,
+            fv_grade, age or norm_age, valuation_level, role,
             ovr=composite, pot=true_ceiling, league_dir=league_dir,
         )
         peak_surplus, peak_age = peak["surplus"], peak["age"]
@@ -635,7 +647,7 @@ def evaluate_row(d: dict, league_dir=None) -> dict | None:
     if game_year is not None:
         try:
             current_year_surplus, next_year_surplus, three_year_surplus = prospect_surplus_horizons(
-                fv_grade, age or norm_age, level_abbr, role, game_year,
+                fv_grade, age or norm_age, valuation_level, role, game_year,
                 ovr=composite, pot=true_ceiling, league_dir=league_dir,
             )
         except Exception:
@@ -726,7 +738,8 @@ def evaluate_row(d: dict, league_dir=None) -> dict | None:
 
     return {
         "pid": pid, "name": name, "age": age,
-        "level": level_abbr, "bucket": role if is_pitcher else bucket,
+        "level": level_abbr, "valuation_level": valuation_level,
+        "bucket": role if is_pitcher else bucket,
         "is_pitcher": is_pitcher,
         "composite_score": composite, "ceiling_score": ceiling,
         "true_ceiling": true_ceiling, "fv": fv_grade, "risk": risk,

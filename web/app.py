@@ -34,13 +34,14 @@ if _VENV_SITE.is_dir() and str(_VENV_SITE) not in sys.path:
 # thread starting correctly either way — WERKZEUG_RUN_MAIN is only set when
 # the reloader spawns its watcher/worker split, so without the reloader that
 # guard alone would never fire.
-USE_RELOADER = True
+USE_RELOADER = os.environ.get("DOMINATOR_DESKTOP") != "1"
 
 from flask import Flask, render_template, redirect, request, g, session
 import werkzeug.exceptions
 import queries
 from statsplusplus.config.league_config import LeagueConfig, games_per_season
 from statsplusplus.config.league_context import get_league_dir, get_active_league_slug, APP_CONFIG_PATH
+from statsplusplus.runtime import data_root
 
 _pos_adj_slug = None  # league whose positional WAR adjustments are currently applied
 from statsplusplus.utils.logging import get_logger
@@ -82,7 +83,7 @@ app.register_blueprint(scouting_targets_bp)
 # This is idempotent and fast (only ALTERs if columns are absent).
 try:
     from statsplusplus.data import db as _db_mod
-    for _ld in Path(_PROJECT_ROOT, "data").iterdir():
+    for _ld in data_root().iterdir():
         if _ld.is_dir() and (_ld / "league.db").exists():
             _db_mod.init_schema(_ld)
 except Exception:
@@ -98,14 +99,14 @@ except Exception:
 # (which also executes this module's top-level code once, before spawning
 # the real worker subprocess) doesn't also start a duplicate thread — only
 # the actual worker process (marked WERKZEUG_RUN_MAIN=true) should.
-if os.environ.get("WERKZEUG_RUN_MAIN") == "true" or not USE_RELOADER:
+if os.environ.get("DOMINATOR_RECEIVER") != "1" and (os.environ.get("WERKZEUG_RUN_MAIN") == "true" or not USE_RELOADER):
     def _local_ingest_loop():
         import time
         sys.path.insert(0, str(Path(_PROJECT_ROOT, "scripts")))
         from local_ingest import ingest_all_leagues
         while True:
             try:
-                results = ingest_all_leagues(Path(_PROJECT_ROOT, "data"))
+                results = ingest_all_leagues(data_root())
                 changed = {
                     lg: {k: v for k, v in cats.items() if not v.startswith(("unchanged", "not found"))}
                     for lg, cats in results.items()
@@ -124,7 +125,7 @@ if os.environ.get("WERKZEUG_RUN_MAIN") == "true" or not USE_RELOADER:
 # Background player-photo sync (weekly refresh): mirrors StatsPlus portraits
 # into data/<league>/photos/. Throttled and resumable; each pass only touches
 # photos older than a week, so it is a no-op most of the time.
-if os.environ.get("WERKZEUG_RUN_MAIN") == "true" or not USE_RELOADER:
+if os.environ.get("DOMINATOR_RECEIVER") != "1" and (os.environ.get("WERKZEUG_RUN_MAIN") == "true" or not USE_RELOADER):
     def _photo_sync_loop():
         import json as _json
         import time
@@ -134,7 +135,7 @@ if os.environ.get("WERKZEUG_RUN_MAIN") == "true" or not USE_RELOADER:
         time.sleep(60)  # let startup settle
         while True:
             try:
-                for ld in sorted(Path(_PROJECT_ROOT, "data").iterdir()):
+                for ld in sorted(data_root().iterdir()):
                     if not (ld / "league.db").exists():
                         continue
                     try:
@@ -714,7 +715,7 @@ def alerts():
     tid = queries.get_my_team_id()
     conn = queries.get_db()
     weights = load_model_weights(Path(g.league_dir))
-    scope = request.args.get("scope", "org")
+    scope = aq.normalize_ratings_scope(request.args.get("scope", "org"))
     try:
         min_change = max(5, int(request.args.get("min", 5)))
     except ValueError:
@@ -725,6 +726,7 @@ def alerts():
         "alerts.html",
         breadcrumbs=[{"label": ln, "url": "/league"}, {"label": "Alerts", "url": "/alerts"}],
         pk=pk, rc=rc, scope=scope, min_change=min_change, tid=tid,
+        ratings_scope_teams=aq.ratings_scope_teams(),
         team_name=cfg.team_names_map.get(tid, "My Team"), unit=money_unit(), divisor=money_divisor(),
     )
 

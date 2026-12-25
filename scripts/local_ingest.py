@@ -61,6 +61,19 @@ LEAGUE_FOLDERS: dict[str, list[Path]] = {
 }
 
 
+def export_folders(league_slug: str) -> list[Path]:
+    from statsplusplus.config.league_context import get_league_dir
+    path = get_league_dir(league_slug) / "config/local_paths.json"
+    if path.exists():
+        try:
+            folder = json.loads(path.read_text()).get("export_folder")
+            if folder:
+                return [Path(folder).expanduser()]
+        except (OSError, ValueError):
+            pass
+    return LEAGUE_FOLDERS.get(league_slug, [])
+
+
 def unreadable_folders(league_slug: str) -> list[Path]:
     """Export folders that exist but this process is not allowed to list.
 
@@ -69,7 +82,7 @@ def unreadable_folders(league_slug: str) -> list[Path]:
     still "exists". Reported to the UI/log so a blocked ingest isn't silent.
     """
     blocked: list[Path] = []
-    for folder in LEAGUE_FOLDERS.get(league_slug, []):
+    for folder in export_folders(league_slug):
         try:
             if folder.exists():
                 next(folder.iterdir(), None)
@@ -233,7 +246,7 @@ def ingest_once(league_slug: str, league_dir) -> dict[str, str]:
     """Check every category for a fresher local export than what's already
     been imported, and import any that changed. Returns a summary dict of
     category -> human-readable outcome string."""
-    folders = LEAGUE_FOLDERS.get(league_slug, [])
+    folders = export_folders(league_slug)
     state = _load_state(league_dir)
     summary: dict[str, str] = {}
 
@@ -457,8 +470,8 @@ def ingest_all_leagues(data_root) -> dict[str, dict[str, str]]:
 
 
 def main():
-    data_root = _PROJECT_ROOT / "data"
-    results = ingest_all_leagues(data_root)
+    from statsplusplus.runtime import data_root
+    results = ingest_all_leagues(data_root())
     print(json.dumps(results, indent=2))
 
 

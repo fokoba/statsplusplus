@@ -5,6 +5,7 @@ from statsplusplus.client.statsplus import (
     CookieExpiredError,
     TokenExpiredError,
     RateLimitedError,
+    RatingsUpdatingError,
 )
 
-__all__ = ["configure", "CookieExpiredError", "TokenExpiredError", "RateLimitedError"]
+__all__ = ["configure", "CookieExpiredError", "TokenExpiredError", "RateLimitedError", "RatingsUpdatingError"]

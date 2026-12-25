@@ -2180,6 +2180,8 @@ def _run_impl(conn: sqlite3.Connection, league_dir: Path) -> None:
     from statsplusplus.evaluation.constants import DEFENSIVE_WEIGHTS
     from statsplusplus.config.league_config import LeagueConfig as _LC
     _lc = _LC(base_dir=league_dir)
+    from statsplusplus.data.player_stage import pending_draft_assignment_ids
+    _pending_assignment = pending_draft_assignment_ids(conn, _lc.year)
     _scale = _lc.ratings_scale
     _primary_lid = _lc.primary_league_id  # None → single-top-league DB (no scoping)
     def _norm(val): return _norm_pkg(val, _scale)
@@ -2293,6 +2295,8 @@ def _run_impl(conn: sqlite3.Connection, league_dir: Path) -> None:
     for row in rows:
         row_dict = dict(row)
         player_id = row_dict["player_id"]
+        if player_id in _pending_assignment:
+            row_dict["level"] = "0"
 
         # Build player dict for assign_bucket
         p = _build_player_dict(row_dict)

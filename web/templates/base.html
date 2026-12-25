@@ -47,11 +47,12 @@
         </div>
         {% if offseason_mode %}<a href="/offseason" class="nav-offseason">❄ Offseason</a>{% endif %}
         <a href="/alerts" id="nav-alerts">Alerts<span id="nav-alerts-badge" class="nav-badge" hidden></span></a>
+        {# Hidden from the nav (pages still reachable by URL): Season, Front Office, Trade Center, Positions
         <a href="/season">Season</a>
         <a href="/front-office">Front Office</a>
-        <a href="/trade-center">Trade Center</a>
+        <a href="/trade-center">Trade Center</a> #}
         <a href="/international">International</a>
-        {% if active_league_slug == 'ppl' %}<a href="/position-finder">Positions</a>{% endif %}
+        {# {% if active_league_slug == 'ppl' %}<a href="/position-finder">Positions</a>{% endif %} #}
         <a href="/settings">Settings</a>
         <div class="nav-search">
           <input id="player-search" type="text" placeholder="Search players…" autocomplete="off" aria-label="Search players">

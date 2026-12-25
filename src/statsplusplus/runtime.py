@@ -54,6 +54,9 @@ _children = []
 
 def start_job(*args, **kwargs):
     import subprocess
+    if os.environ.get("DOMINATOR_DESKTOP") == "1" and kwargs.get("text"):
+        kwargs.setdefault("encoding", "utf-8")
+        kwargs.setdefault("errors", "replace")
     process = subprocess.Popen(*args, **kwargs)
     _children[:] = [p for p in _children if p.poll() is None]
     _children.append(process)

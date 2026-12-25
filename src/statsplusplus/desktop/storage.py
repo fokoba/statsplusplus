@@ -18,7 +18,9 @@ FORMAT = "ootp-dominator-league"
 MAX_BYTES = 4 * 1024**3
 MAX_FILES = 10000
 SENSITIVE = {"statsplus_cookie", "statsplus_token", "flask_secret_key",
-             "sessionid", "csrftoken", "api_token", "password"}
+             "sessionid", "csrftoken", "api_token", "password", "token", "cookie",
+             "session_id", "csrf_token", "authorization", "secret", "access_token",
+             "refresh_token", "auth_token"}
 
 
 def validate_slug(slug: str) -> str:

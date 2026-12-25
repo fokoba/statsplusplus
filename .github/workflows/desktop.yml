@@ -27,7 +27,7 @@ jobs:
       - run: python -m pip install -r desktop/requirements.txt
       - run: python -m pip install pytest
       - name: Check portable data and sync
-        run: python -m pytest tests/test_desktop_storage.py tests/test_desktop_runtime.py -q
+        run: python -m pytest tests/test_desktop_storage.py tests/test_desktop_runtime.py tests/test_desktop_routes.py -q
       - name: Build and smoke-test
         run: python desktop/build.py
       - uses: actions/upload-artifact@v4

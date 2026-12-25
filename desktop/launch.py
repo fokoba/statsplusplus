@@ -18,8 +18,9 @@ def worker():
     script = ROOT / sys.argv[2]
     sys.argv = [str(script), *sys.argv[3:]]
     os.environ["PYTHONUNBUFFERED"] = "1"
-    if sys.stdout:
-        sys.stdout.reconfigure(line_buffering=True)
+    for stream in (sys.stdout, sys.stderr):
+        if stream:
+            stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     if script.name == "falsone_draft_runner.py" and getattr(sys, "frozen", False):
         # Keep stock imports outside PyInstaller's frozen package namespace.
         # The upstream runner asserts the origin of every model module.

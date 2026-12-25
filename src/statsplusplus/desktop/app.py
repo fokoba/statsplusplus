@@ -258,15 +258,20 @@ def main():
         webview.settings["ALLOW_DOWNLOADS"] = True
         webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
         desktop.sync.start()
-        webview.start(private_mode=False, storage_path=str(data_dir / "window"), debug=False)
+        webview.start(gui="edgechromium" if sys.platform == "win32" else "cocoa",
+                      private_mode=False, storage_path=str(data_dir / "window"), debug=False)
     except Exception as exc:
         logging.getLogger(__name__).exception("Desktop startup failed")
         if args.smoke_test:
             raise
-        # Use a native error window when launched without a terminal.
-        import html
-        webview.create_window("Dominator could not start", html=f"<h2>Dominator could not start</h2><p>{html.escape(str(exc))}</p><p>Details are in the app data folder's logs.</p>", width=600, height=300)
-        webview.start()
+        # A missing WebView2 runtime must still produce a visible error.
+        if sys.platform == "win32":
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, str(exc) + "\n\nSee the app data folder's logs. If WebView2 is unavailable, install Microsoft's WebView2 Runtime.", "Dominator could not start", 0x10)
+        else:
+            import html
+            webview.create_window("Dominator could not start", html=f"<h2>Dominator could not start</h2><p>{html.escape(str(exc))}</p><p>Details are in the app data folder's logs.</p>", width=600, height=300)
+            webview.start()
     finally:
         if desktop:
             desktop.sync.close()
